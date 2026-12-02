@@ -1,0 +1,703 @@
+package ru.greenmain.chat
+
+import android.net.Uri
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+class MainActivity : ComponentActivity() {
+    private val vm: AppViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            GreenMainTheme {
+                GreenMainApp(vm)
+            }
+        }
+    }
+}
+
+@Composable
+fun GreenMainApp(vm: AppViewModel) {
+    val snackbar = remember { SnackbarHostState() }
+
+    LaunchedEffect(vm.message) {
+        val m = vm.message
+        if (m != null) {
+            snackbar.showSnackbar(m)
+            vm.message = null
+        }
+    }
+
+    BackHandler(enabled = vm.showSettings || vm.currentChatId != null) {
+        if (vm.showSettings) vm.showSettings = false else vm.currentChatId = null
+    }
+
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        when {
+            vm.showSettings -> SettingsScreen(vm)
+            vm.currentChatId != null -> ChatScreen(vm)
+            else -> ChatListScreen(vm)
+        }
+        SnackbarHost(
+            hostState = snackbar,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(bottom = 84.dp),
+        )
+    }
+}
+
+private val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+private val dateFmt = SimpleDateFormat("d MMM", Locale.getDefault())
+
+private fun formatTime(ts: Long): String {
+    val recent = System.currentTimeMillis() - ts < 24L * 3600L * 1000L
+    return (if (recent) timeFmt else dateFmt).format(Date(ts))
+}
+
+/* ---------- Список чатов ---------- */
+
+@Composable
+fun ChatListScreen(vm: AppViewModel) {
+    var toDelete by remember { mutableStateOf<Chat?>(null) }
+    val chats = vm.visibleChats
+    val url = vm.prefs.modelUrl
+    val connected = url.isNotBlank()
+    val host = remember(url) { runCatching { Uri.parse(url).host }.getOrNull().orEmpty() }
+
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().statusBarsPadding()) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 24.dp, end = 12.dp, top = 20.dp, bottom = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "GreenMain",
+                        style = MaterialTheme.typography.displaySmall,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier.size(8.dp).background(
+                                if (connected) Sprout else MaterialTheme.colorScheme.outline,
+                                CircleShape,
+                            ),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            if (connected) host.ifBlank { "Модель подключена" } else "Модель не подключена",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                IconButton(onClick = { vm.showSettings = true }) {
+                    Icon(
+                        Icons.Default.Settings,
+                        contentDescription = "Настройки",
+                        tint = MaterialTheme.colorScheme.onBackground,
+                    )
+                }
+            }
+
+            if (chats.isEmpty()) {
+                EmptyState(modelReady = connected, onSettings = { vm.showSettings = true })
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 120.dp),
+                ) {
+                    items(chats, key = { it.id }) { chat ->
+                        ChatRow(
+                            chat = chat,
+                            onOpen = { vm.currentChatId = chat.id },
+                            onDelete = { toDelete = chat },
+                        )
+                    }
+                }
+            }
+        }
+
+        ExtendedFloatingActionButton(
+            onClick = { vm.newChat() },
+            modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(20.dp),
+            containerColor = MaterialTheme.colorScheme.primary,
+            contentColor = MaterialTheme.colorScheme.onPrimary,
+            shape = RoundedCornerShape(20.dp),
+            icon = { Icon(Icons.Default.Add, contentDescription = null) },
+            text = { Text("Новый чат") },
+        )
+    }
+
+    toDelete?.let { c ->
+        AlertDialog(
+            onDismissRequest = { toDelete = null },
+            title = { Text("Удалить чат?") },
+            text = { Text("Чат «${c.title}» будет удалён с телефона без возможности восстановления.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.deleteChat(c.id)
+                    toDelete = null
+                }) { Text("Удалить") }
+            },
+            dismissButton = { TextButton(onClick = { toDelete = null }) { Text("Отмена") } },
+        )
+    }
+}
+
+@Composable
+private fun ChatRow(chat: Chat, onOpen: () -> Unit, onDelete: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpen)
+            .padding(start = 24.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(44.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                chat.title.trim().take(1).uppercase().ifEmpty { "•" },
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+            )
+        }
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    chat.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    formatTime(chat.updatedAt),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.outline,
+                )
+            }
+            val snippet = chat.messages.lastOrNull()?.content.orEmpty()
+            if (snippet.isNotBlank()) {
+                Text(
+                    snippet,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        IconButton(onClick = onDelete) {
+            Icon(
+                Icons.Default.Delete,
+                contentDescription = "Удалить чат",
+                tint = MaterialTheme.colorScheme.outline,
+            )
+        }
+    }
+}
+
+@Composable
+private fun EmptyState(modelReady: Boolean, onSettings: () -> Unit) {
+    Column(
+        Modifier.fillMaxSize().padding(horizontal = 40.dp).padding(bottom = 96.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        SproutArt(
+            Modifier.size(150.dp),
+            leaf = MaterialTheme.colorScheme.primary,
+            leafLight = Sprout,
+            stem = MaterialTheme.colorScheme.onPrimaryContainer,
+            ground = MaterialTheme.colorScheme.primaryContainer,
+        )
+        Spacer(Modifier.height(24.dp))
+        Text(
+            if (modelReady) "Начните первый чат" else "Сначала подключите модель",
+            style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.onBackground,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            if (modelReady) "Нажмите «Новый чат» и напишите своей модели."
+            else "Откройте настройки и вставьте ссылку на сервис и ключ API.",
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+        if (!modelReady) {
+            Spacer(Modifier.height(20.dp))
+            FilledTonalButton(onClick = onSettings) { Text("Открыть настройки") }
+        }
+    }
+}
+
+/** Росток, нарисованный кодом, — фирменный знак GreenMain. */
+@Composable
+private fun SproutArt(modifier: Modifier, leaf: Color, leafLight: Color, stem: Color, ground: Color) {
+    Canvas(modifier) {
+        val w = size.width
+        val h = size.height
+
+        drawOval(
+            color = ground,
+            topLeft = Offset(0.15f * w, 0.86f * h),
+            size = Size(0.7f * w, 0.1f * h),
+        )
+
+        val stemPath = Path().apply {
+            moveTo(0.5f * w, 0.9f * h)
+            cubicTo(0.5f * w, 0.75f * h, 0.5f * w, 0.6f * h, 0.5f * w, 0.42f * h)
+        }
+        drawPath(stemPath, color = stem, style = Stroke(width = 0.035f * w, cap = StrokeCap.Round))
+
+        val left = Path().apply {
+            moveTo(0.5f * w, 0.66f * h)
+            cubicTo(0.2f * w, 0.66f * h, 0.08f * w, 0.48f * h, 0.1f * w, 0.3f * h)
+            cubicTo(0.4f * w, 0.32f * h, 0.5f * w, 0.48f * h, 0.5f * w, 0.66f * h)
+            close()
+        }
+        drawPath(left, color = leaf)
+
+        val right = Path().apply {
+            moveTo(0.5f * w, 0.52f * h)
+            cubicTo(0.5f * w, 0.28f * h, 0.66f * w, 0.1f * h, 0.92f * w, 0.06f * h)
+            cubicTo(0.94f * w, 0.32f * h, 0.76f * w, 0.52f * h, 0.5f * w, 0.52f * h)
+            close()
+        }
+        drawPath(right, color = leafLight)
+    }
+}
+
+/* ---------- Чат ---------- */
+
+@Composable
+fun ChatScreen(vm: AppViewModel) {
+    val chat = vm.chats.firstOrNull { it.id == vm.currentChatId && !it.deleted }
+    if (chat == null) {
+        LaunchedEffect(Unit) { vm.currentChatId = null }
+        return
+    }
+
+    var input by rememberSaveable { mutableStateOf("") }
+    val listState = rememberLazyListState()
+    val last = chat.messages.lastOrNull()
+    val showRetry = !vm.sending && last != null && last.role == "user"
+    val itemCount = chat.messages.size + (if (vm.sending) 1 else 0) + (if (showRetry) 1 else 0)
+
+    LaunchedEffect(itemCount) {
+        if (itemCount > 0) listState.animateScrollToItem(itemCount - 1)
+    }
+
+    Column(Modifier.fillMaxSize().statusBarsPadding()) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = { vm.currentChatId = null }) {
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Назад",
+                    tint = MaterialTheme.colorScheme.onBackground,
+                )
+            }
+            Text(
+                chat.title,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(16.dp))
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            if (chat.messages.isEmpty() && !vm.sending) {
+                Column(
+                    Modifier.fillMaxSize().padding(40.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    SproutArt(
+                        Modifier.size(96.dp),
+                        leaf = MaterialTheme.colorScheme.primary,
+                        leafLight = Sprout,
+                        stem = MaterialTheme.colorScheme.onPrimaryContainer,
+                        ground = MaterialTheme.colorScheme.primaryContainer,
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    Text(
+                        "Напишите первое сообщение",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(20.dp),
+                ) {
+                    items(chat.messages, key = { it.id }) { m ->
+                        if (m.role == "user") UserBubble(m.content) else ReplyText(m.content)
+                    }
+                    if (vm.sending) {
+                        item(key = "typing") { TypingDots() }
+                    }
+                    if (showRetry) {
+                        item(key = "retry") {
+                            TextButton(onClick = { vm.retry() }) { Text("Повторить запрос") }
+                        }
+                    }
+                }
+            }
+        }
+
+        Composer(
+            value = input,
+            onChange = { input = it },
+            sending = vm.sending,
+            onSend = {
+                vm.send(input)
+                input = ""
+            },
+        )
+    }
+}
+
+@Composable
+private fun UserBubble(text: String) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        Surface(
+            color = MaterialTheme.colorScheme.primary,
+            contentColor = MaterialTheme.colorScheme.onPrimary,
+            shape = RoundedCornerShape(
+                topStart = 20.dp,
+                topEnd = 20.dp,
+                bottomEnd = 4.dp,
+                bottomStart = 20.dp,
+            ),
+            modifier = Modifier.widthIn(max = 300.dp),
+        ) {
+            SelectionContainer {
+                Text(
+                    text,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReplyText(text: String) {
+    val line = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .drawBehind {
+                drawRoundRect(
+                    color = line,
+                    topLeft = Offset.Zero,
+                    size = Size(2.dp.toPx(), size.height),
+                    cornerRadius = CornerRadius(1.dp.toPx()),
+                )
+            }
+            .padding(start = 16.dp),
+    ) {
+        SelectionContainer {
+            Text(text, style = ReplyStyle, color = MaterialTheme.colorScheme.onBackground)
+        }
+    }
+}
+
+@Composable
+private fun TypingDots() {
+    val transition = rememberInfiniteTransition(label = "dots")
+    Row(
+        Modifier.padding(start = 16.dp, top = 4.dp, bottom = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        repeat(3) { i ->
+            val a by transition.animateFloat(
+                initialValue = 0.25f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 600, delayMillis = i * 150),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+                label = "dot$i",
+            )
+            Box(
+                Modifier
+                    .size(8.dp)
+                    .alpha(a)
+                    .background(MaterialTheme.colorScheme.primary, CircleShape),
+            )
+        }
+    }
+}
+
+@Composable
+private fun Composer(value: String, onChange: (String) -> Unit, sending: Boolean, onSend: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .imePadding()
+            .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 12.dp),
+        verticalAlignment = Alignment.Bottom,
+    ) {
+        Surface(
+            shape = RoundedCornerShape(26.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            modifier = Modifier.weight(1f),
+        ) {
+            TextField(
+                value = value,
+                onValueChange = onChange,
+                placeholder = { Text("Напишите сообщение") },
+                maxLines = 6,
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = Color.Transparent,
+                    unfocusedContainerColor = Color.Transparent,
+                    disabledContainerColor = Color.Transparent,
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent,
+                    disabledIndicatorColor = Color.Transparent,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        FilledIconButton(
+            onClick = onSend,
+            enabled = !sending && value.isNotBlank(),
+            modifier = Modifier.size(52.dp),
+            colors = IconButtonDefaults.filledIconButtonColors(
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                disabledContentColor = MaterialTheme.colorScheme.outline,
+            ),
+        ) {
+            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Отправить")
+        }
+    }
+}
+
+/* ---------- Настройки ---------- */
+
+@Composable
+fun SettingsScreen(vm: AppViewModel) {
+    val p = vm.prefs
+    var modelUrl by rememberSaveable { mutableStateOf(p.modelUrl) }
+    var apiKey by rememberSaveable { mutableStateOf(p.apiKey) }
+    var modelName by rememberSaveable { mutableStateOf(p.modelName) }
+    var systemPrompt by rememberSaveable { mutableStateOf(p.systemPrompt) }
+    var showSecrets by rememberSaveable { mutableStateOf(false) }
+    val fieldShape = RoundedCornerShape(14.dp)
+    val secretMask = if (showSecrets) VisualTransformation.None else PasswordVisualTransformation()
+
+    Column(Modifier.fillMaxSize().statusBarsPadding()) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = { vm.showSettings = false }) {
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Назад",
+                    tint = MaterialTheme.colorScheme.onBackground,
+                )
+            }
+            Text(
+                "Настройки",
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+        }
+
+        Column(
+            Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Text(
+                "Подключение",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            OutlinedTextField(
+                value = modelUrl,
+                onValueChange = { modelUrl = it },
+                label = { Text("Ссылка на ваш сервис") },
+                singleLine = true,
+                shape = fieldShape,
+                visualTransformation = secretMask,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = apiKey,
+                onValueChange = { apiKey = it },
+                label = { Text("Ключ API") },
+                singleLine = true,
+                shape = fieldShape,
+                visualTransformation = secretMask,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(checked = showSecrets, onCheckedChange = { showSecrets = it })
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    "Показать ссылку и ключ",
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Ответы модели",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            OutlinedTextField(
+                value = modelName,
+                onValueChange = { modelName = it },
+                label = { Text("Имя модели (необязательно)") },
+                singleLine = true,
+                shape = fieldShape,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = systemPrompt,
+                onValueChange = { systemPrompt = it },
+                label = { Text("Системная инструкция (необязательно)") },
+                minLines = 3,
+                shape = fieldShape,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        Button(
+            onClick = { vm.saveSettings(modelUrl, apiKey, modelName, systemPrompt) },
+            shape = RoundedCornerShape(26.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 24.dp, vertical = 12.dp)
+                .height(52.dp),
+        ) { Text("Сохранить") }
+    }
+}
