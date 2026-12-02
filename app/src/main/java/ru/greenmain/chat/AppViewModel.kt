@@ -1,109 +1,50 @@
 package ru.greenmain.chat
 
 import android.app.Application
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
-import androidx.lifecycle.viewModelScope
-import kotlinx.coroutines.launch
-import java.util.UUID
 
+/** Тонкая обёртка над [Core]: всё состояние живёт в нём и не зависит от экрана. */
 class AppViewModel(app: Application) : AndroidViewModel(app) {
-    val prefs = Prefs(app)
-    private val store = LocalStore(app)
-
-    var chats by mutableStateOf<List<Chat>>(emptyList())
-        private set
-    var currentChatId by mutableStateOf<String?>(null)
-    var showSettings by mutableStateOf(false)
-    var sending by mutableStateOf(false)
-        private set
-    var message by mutableStateOf<String?>(null)
-
-    val visibleChats: List<Chat>
-        get() = chats.filter { !it.deleted }.sortedByDescending { it.updatedAt }
-
     init {
-        chats = store.load()
+        Core.init(app)
     }
 
-    private fun commit(list: List<Chat>) {
-        chats = list
-        store.save(list)
-    }
+    val prefs: Prefs get() = Core.prefs
+    val chats: List<Chat> get() = Core.chats
+    val visibleChats: List<Chat>
+        get() = Core.chats.filter { !it.deleted }.sortedByDescending { it.updatedAt }
+    val live: Live? get() = Core.live
+    val sending: Boolean get() = Core.live != null
+    val pending: Pending? get() = Core.pending
 
-    private fun update(id: String, f: (Chat) -> Chat): Chat? {
-        var result: Chat? = null
-        val list = chats.map {
-            if (it.id == id) f(it).also { c -> result = c } else it
+    var currentChatId: String?
+        get() = Core.currentChatId
+        set(v) {
+            Core.currentChatId = v
         }
-        if (result == null) return null
-        commit(list)
-        return result
-    }
-
-    fun newChat() {
-        val now = System.currentTimeMillis()
-        val c = Chat(UUID.randomUUID().toString(), "Новый чат", emptyList(), now, now)
-        commit(chats + c)
-        currentChatId = c.id
-    }
-
-    fun deleteChat(id: String) {
-        commit(chats.filter { it.id != id })
-        if (currentChatId == id) currentChatId = null
-    }
-
-    fun send(text: String) {
-        val id = currentChatId ?: return
-        val t = text.trim()
-        if (t.isEmpty() || sending) return
-        val now = System.currentTimeMillis()
-        val userMsg = Message(UUID.randomUUID().toString(), "user", t, now)
-        update(id) {
-            it.copy(
-                title = if (it.messages.isEmpty()) t.take(40) else it.title,
-                messages = it.messages + userMsg,
-                updatedAt = now,
-            )
-        } ?: return
-        requestReply(id)
-    }
-
-    /** Повторить запрос, если последним в чате осталось сообщение пользователя. */
-    fun retry() {
-        val id = currentChatId ?: return
-        if (sending) return
-        requestReply(id)
-    }
-
-    private fun requestReply(id: String) {
-        val chat = chats.firstOrNull { it.id == id } ?: return
-        sending = true
-        viewModelScope.launch {
-            try {
-                val reply = ModelClient.ask(prefs.modelUrl, prefs.apiKey, prefs.modelName, prefs.systemPrompt, chat.messages)
-                val m = Message(
-                    UUID.randomUUID().toString(),
-                    "assistant",
-                    reply.ifBlank { "(пустой ответ)" },
-                    System.currentTimeMillis(),
-                )
-                update(id) { it.copy(messages = it.messages + m, updatedAt = m.ts) }
-            } catch (e: Exception) {
-                message = "Ошибка: ${e.message ?: e.javaClass.simpleName}"
-            } finally {
-                sending = false
-            }
+    var showSettings: Boolean
+        get() = Core.showSettings
+        set(v) {
+            Core.showSettings = v
         }
-    }
+    var message: String?
+        get() = Core.message
+        set(v) {
+            Core.message = v
+        }
 
-    fun saveSettings(modelUrl: String, apiKey: String, modelName: String, systemPrompt: String) {
-        prefs.modelUrl = modelUrl
-        prefs.apiKey = apiKey
-        prefs.modelName = modelName
-        prefs.systemPrompt = systemPrompt
-        showSettings = false
-    }
+    fun newChat() = Core.newChat()
+    fun deleteChat(id: String) = Core.deleteChat(id)
+    fun send(text: String) = Core.send(text)
+    fun retry() = Core.retry()
+    fun stop() = Core.stop()
+    fun answerPending(ok: Boolean) = Core.answerPending(ok)
+    fun saveSettings(
+        modelUrl: String,
+        apiKey: String,
+        modelName: String,
+        systemPrompt: String,
+        agent: Boolean,
+        autoApprove: Boolean,
+    ) = Core.saveSettings(modelUrl, apiKey, modelName, systemPrompt, agent, autoApprove)
 }

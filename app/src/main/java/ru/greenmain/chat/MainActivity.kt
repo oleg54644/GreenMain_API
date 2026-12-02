@@ -1,7 +1,13 @@
 package ru.greenmain.chat
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -15,6 +21,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -82,6 +89,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
@@ -94,14 +103,50 @@ import java.util.Locale
 class MainActivity : ComponentActivity() {
     private val vm: AppViewModel by viewModels()
 
+    private val notifPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Core.init(this)
         enableEdgeToEdge()
+        Notify.ensureChannels(this)
+        handleIntent(intent)
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
         setContent {
             GreenMainTheme {
                 GreenMainApp(vm)
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleIntent(intent)
+    }
+
+    private fun handleIntent(i: Intent?) {
+        val id = i?.getStringExtra("chatId") ?: return
+        if (Core.chats.any { it.id == id }) {
+            Core.showSettings = false
+            Core.currentChatId = id
+        }
+        i.removeExtra("chatId")
+    }
+
+    override fun onStart() {
+        super.onStart()
+        Core.appVisible = true
+    }
+
+    override fun onStop() {
+        Core.appVisible = false
+        super.onStop()
     }
 }
 
@@ -126,6 +171,27 @@ fun GreenMainApp(vm: AppViewModel) {
             vm.showSettings -> SettingsScreen(vm)
             vm.currentChatId != null -> ChatScreen(vm)
             else -> ChatListScreen(vm)
+        }
+        vm.pending?.let { p ->
+            AlertDialog(
+                onDismissRequest = {},
+                title = { Text("Разрешить действие?") },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        Text(p.title, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            p.detail,
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 16,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                },
+                confirmButton = { TextButton(onClick = { vm.answerPending(true) }) { Text("Разрешить") } },
+                dismissButton = { TextButton(onClick = { vm.answerPending(false) }) { Text("Отклонить") } },
+            )
         }
         SnackbarHost(
             hostState = snackbar,
@@ -384,11 +450,17 @@ fun ChatScreen(vm: AppViewModel) {
     var input by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
     val last = chat.messages.lastOrNull()
-    val showRetry = !vm.sending && last != null && last.role == "user"
-    val itemCount = chat.messages.size + (if (vm.sending) 1 else 0) + (if (showRetry) 1 else 0)
+    val live = vm.live?.takeIf { it.chatId == chat.id }
+    val showRetry = vm.live == null && last != null && (last.role == "user" || last.role == "tool")
+    val itemCount = chat.messages.size + (if (live != null) 1 else 0) + (if (showRetry) 1 else 0)
 
     LaunchedEffect(itemCount) {
         if (itemCount > 0) listState.animateScrollToItem(itemCount - 1)
+    }
+    // Пока ответ пишется, держим конец списка в поле зрения.
+    val liveSize = (live?.answer?.length ?: 0) + (live?.thinking?.length ?: 0)
+    LaunchedEffect(liveSize / 40) {
+        if (live != null && itemCount > 0) listState.scrollBy(100000f)
     }
 
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
@@ -416,7 +488,7 @@ fun ChatScreen(vm: AppViewModel) {
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
 
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            if (chat.messages.isEmpty() && !vm.sending) {
+            if (chat.messages.isEmpty() && live == null) {
                 Column(
                     Modifier.fillMaxSize().padding(40.dp),
                     verticalArrangement = Arrangement.Center,
@@ -445,10 +517,14 @@ fun ChatScreen(vm: AppViewModel) {
                     verticalArrangement = Arrangement.spacedBy(20.dp),
                 ) {
                     items(chat.messages, key = { it.id }) { m ->
-                        if (m.role == "user") UserBubble(m.content) else ReplyText(m.content)
+                        when (m.role) {
+                            "user" -> UserBubble(m.content)
+                            "tool" -> ToolCard(m)
+                            else -> AssistantBlock(m)
+                        }
                     }
-                    if (vm.sending) {
-                        item(key = "typing") { TypingDots() }
+                    if (live != null) {
+                        item(key = "live") { LiveBlock(live) }
                     }
                     if (showRetry) {
                         item(key = "retry") {
@@ -463,6 +539,7 @@ fun ChatScreen(vm: AppViewModel) {
             value = input,
             onChange = { input = it },
             sending = vm.sending,
+            onStop = { vm.stop() },
             onSend = {
                 vm.send(input)
                 input = ""
@@ -518,6 +595,195 @@ private fun ReplyText(text: String) {
     }
 }
 
+private fun fmtSec(ms: Long): String {
+    val s = ms / 1000.0
+    return if (s < 60) String.format(Locale.US, "%.1f", s).replace('.', ',') + " с"
+    else "${(ms / 60000)} мин ${(ms / 1000) % 60} с"
+}
+
+private fun estTokens(chars: Int): Int = maxOf(0, (chars + 2) / 3)
+
+@Composable
+private fun StatsLine(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.outline,
+        modifier = Modifier.padding(top = 8.dp),
+    )
+}
+
+/** Блок «размышления»: сворачивается по нажатию. */
+@Composable
+private fun ThinkingPanel(title: String, text: String, expanded: Boolean, onToggle: () -> Unit, active: Boolean) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+            .clickable(onClick = onToggle)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (active) {
+                PulseDot()
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(
+                title,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                if (expanded) "▾" else "▸",
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+        AnimatedVisibility(visible = expanded) {
+            SelectionContainer {
+                Text(
+                    text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PulseDot() {
+    val t = rememberInfiniteTransition(label = "pulse")
+    val a by t.animateFloat(
+        initialValue = 0.3f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
+        label = "pulseA",
+    )
+    Box(Modifier.size(8.dp).alpha(a).background(Sprout, CircleShape))
+}
+
+/** Готовый ответ модели: размышления, текст и строка со статистикой. */
+@Composable
+private fun AssistantBlock(m: Message) {
+    var open by remember(m.id) { mutableStateOf(false) }
+    val text = TextTools.strip(m.content)
+    if (text.isBlank() && m.thinking.isBlank()) return
+    Column(Modifier.fillMaxWidth()) {
+        if (m.thinking.isNotBlank()) {
+            val title = if (m.thinkMs > 0) "Размышления · ${fmtSec(m.thinkMs)}" else "Размышления"
+            ThinkingPanel(title, m.thinking, open, { open = !open }, active = false)
+            Spacer(Modifier.height(12.dp))
+        }
+        if (text.isNotBlank()) ReplyText(text)
+        if (m.totalMs > 0) {
+            val tok = if (m.completionTokens > 0) m.completionTokens else 0
+            val mark = if (m.approx) "≈" else ""
+            val rate = if (tok > 0 && m.totalMs > 0) tok * 1000.0 / m.totalMs else 0.0
+            val parts = buildList {
+                if (tok > 0) add("$mark$tok токенов")
+                add(fmtSec(m.totalMs))
+                if (rate > 0) add(String.format(Locale.US, "%s%.0f ток/с", mark, rate))
+            }
+            StatsLine(parts.joinToString("  ·  "))
+        }
+    }
+}
+
+/** Ответ, который пишется прямо сейчас: размышления и текст появляются по мере поступления. */
+@Composable
+private fun LiveBlock(live: Live) {
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(live.startedAt) {
+        while (true) {
+            now = System.currentTimeMillis()
+            kotlinx.coroutines.delay(100)
+        }
+    }
+    var open by remember(live.startedAt) { mutableStateOf(true) }
+    val elapsed = now - live.startedAt
+    val thinkingNow = live.answer.isEmpty()
+    val tok = estTokens(live.thinking.length + live.answer.length)
+
+    Column(Modifier.fillMaxWidth()) {
+        if (live.thinking.isNotBlank()) {
+            val end = if (live.answerAt > 0) live.answerAt else now
+            val title = if (thinkingNow) "Думает… ${fmtSec(end - live.startedAt)}"
+            else "Размышления · ${fmtSec(end - live.startedAt)}"
+            ThinkingPanel(title, live.thinking, open, { open = !open }, active = thinkingNow)
+            Spacer(Modifier.height(12.dp))
+        }
+        if (live.status.isNotEmpty()) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 4.dp)) {
+                PulseDot()
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    live.status,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            return@Column
+        }
+        if (live.answer.isNotEmpty()) {
+            ReplyText(live.answer)
+        } else if (live.thinking.isBlank()) {
+            TypingDots()
+        }
+        StatsLine(
+            buildList {
+                if (tok > 0) add("≈$tok токенов")
+                add(fmtSec(elapsed))
+                if (tok > 0 && elapsed > 1000) add(String.format(Locale.US, "≈%.0f ток/с", tok * 1000.0 / elapsed))
+            }.joinToString("  ·  ")
+        )
+    }
+}
+
+/** Карточка результата инструмента: заголовок виден всегда, вывод раскрывается по нажатию. */
+@Composable
+private fun ToolCard(m: Message) {
+    var open by remember(m.id) { mutableStateOf(false) }
+    val mark = if (m.isError) "✕" else "✓"
+    val tint = if (m.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+            .clickable { open = !open }
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(mark, color = tint, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.width(10.dp))
+            Text(
+                Tools.summary(m.toolName, m.toolArgs),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontFamily = FontFamily.Monospace,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(if (open) "▾" else "▸", color = tint)
+        }
+        AnimatedVisibility(visible = open) {
+            SelectionContainer {
+                Text(
+                    m.content.take(4000),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun TypingDots() {
     val transition = rememberInfiniteTransition(label = "dots")
@@ -546,7 +812,13 @@ private fun TypingDots() {
 }
 
 @Composable
-private fun Composer(value: String, onChange: (String) -> Unit, sending: Boolean, onSend: () -> Unit) {
+private fun Composer(
+    value: String,
+    onChange: (String) -> Unit,
+    sending: Boolean,
+    onSend: () -> Unit,
+    onStop: () -> Unit,
+) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -577,18 +849,31 @@ private fun Composer(value: String, onChange: (String) -> Unit, sending: Boolean
             )
         }
         Spacer(Modifier.width(8.dp))
-        FilledIconButton(
-            onClick = onSend,
-            enabled = !sending && value.isNotBlank(),
-            modifier = Modifier.size(52.dp),
-            colors = IconButtonDefaults.filledIconButtonColors(
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-                disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                disabledContentColor = MaterialTheme.colorScheme.outline,
-            ),
-        ) {
-            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Отправить")
+        if (sending) {
+            FilledIconButton(
+                onClick = onStop,
+                modifier = Modifier.size(52.dp),
+                colors = IconButtonDefaults.filledIconButtonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+            ) {
+                Box(Modifier.size(16.dp).background(MaterialTheme.colorScheme.onPrimary, RoundedCornerShape(3.dp)))
+            }
+        } else {
+            FilledIconButton(
+                onClick = onSend,
+                enabled = value.isNotBlank(),
+                modifier = Modifier.size(52.dp),
+                colors = IconButtonDefaults.filledIconButtonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                    disabledContentColor = MaterialTheme.colorScheme.outline,
+                ),
+            ) {
+                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Отправить")
+            }
         }
     }
 }
@@ -603,6 +888,8 @@ fun SettingsScreen(vm: AppViewModel) {
     var modelName by rememberSaveable { mutableStateOf(p.modelName) }
     var systemPrompt by rememberSaveable { mutableStateOf(p.systemPrompt) }
     var showSecrets by rememberSaveable { mutableStateOf(false) }
+    var agent by rememberSaveable { mutableStateOf(p.agent) }
+    var autoApprove by rememberSaveable { mutableStateOf(p.autoApprove) }
     val fieldShape = RoundedCornerShape(14.dp)
     val secretMask = if (showSecrets) VisualTransformation.None else PasswordVisualTransformation()
 
@@ -687,10 +974,41 @@ fun SettingsScreen(vm: AppViewModel) {
                 shape = fieldShape,
                 modifier = Modifier.fillMaxWidth(),
             )
+
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Агент",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(checked = agent, onCheckedChange = { agent = it })
+                Spacer(Modifier.width(12.dp))
+                Column {
+                    Text("Режим агента", color = MaterialTheme.colorScheme.onBackground)
+                    Text(
+                        "Модель сама читает и правит файлы в рабочей папке приложения, ищет по ним, открывает ссылки и выполняет команды.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(checked = autoApprove, onCheckedChange = { autoApprove = it }, enabled = agent)
+                Spacer(Modifier.width(12.dp))
+                Column {
+                    Text("Не спрашивать разрешение", color = MaterialTheme.colorScheme.onBackground)
+                    Text(
+                        "Иначе приложение спрашивает перед записью файлов и запуском команд.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
         }
 
         Button(
-            onClick = { vm.saveSettings(modelUrl, apiKey, modelName, systemPrompt) },
+            onClick = { vm.saveSettings(modelUrl, apiKey, modelName, systemPrompt, agent, autoApprove) },
             shape = RoundedCornerShape(26.dp),
             modifier = Modifier
                 .fillMaxWidth()

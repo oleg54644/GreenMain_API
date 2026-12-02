@@ -5,7 +5,24 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-data class Message(val id: String, val role: String, val content: String, val ts: Long)
+data class Message(
+    val id: String,
+    val role: String,
+    val content: String,
+    val ts: Long,
+    val thinking: String = "",
+    val thinkMs: Long = 0,
+    val totalMs: Long = 0,
+    val completionTokens: Int = 0,
+    val promptTokens: Int = 0,
+    val approx: Boolean = false,
+    /** JSON-массив tool_calls в формате API (только для вызовов через API). */
+    val toolCalls: String = "",
+    val toolCallId: String = "",
+    val toolName: String = "",
+    val toolArgs: String = "",
+    val isError: Boolean = false,
+)
 
 data class Chat(
     val id: String,
@@ -18,9 +35,20 @@ data class Chat(
 
 fun Message.toJson(): JSONObject =
     JSONObject().put("id", id).put("role", role).put("content", content).put("ts", ts)
+        .put("thinking", thinking).put("thinkMs", thinkMs).put("totalMs", totalMs)
+        .put("completionTokens", completionTokens).put("promptTokens", promptTokens)
+        .put("approx", approx)
+        .put("toolCalls", toolCalls).put("toolCallId", toolCallId)
+        .put("toolName", toolName).put("toolArgs", toolArgs).put("isError", isError)
 
 fun JSONObject.toMessage(): Message =
-    Message(getString("id"), getString("role"), getString("content"), optLong("ts"))
+    Message(
+        getString("id"), getString("role"), getString("content"), optLong("ts"),
+        optString("thinking", ""), optLong("thinkMs"), optLong("totalMs"),
+        optInt("completionTokens"), optInt("promptTokens"), optBoolean("approx", false),
+        optString("toolCalls", ""), optString("toolCallId", ""),
+        optString("toolName", ""), optString("toolArgs", ""), optBoolean("isError", false),
+    )
 
 fun Chat.toJson(): JSONObject {
     val arr = JSONArray()
@@ -80,6 +108,21 @@ class Prefs(ctx: Context) {
     var systemPrompt: String
         get() = sp.getString("systemPrompt", "") ?: ""
         set(v) = sp.edit().putString("systemPrompt", v.trim()).apply()
+
+    /** Режим агента: модель может читать и править файлы, искать, открывать ссылки и выполнять команды. */
+    var agent: Boolean
+        get() = sp.getBoolean("agent", true)
+        set(v) = sp.edit().putBoolean("agent", v).apply()
+
+    /** Не спрашивать разрешение на запись файлов и команды. */
+    var autoApprove: Boolean
+        get() = sp.getBoolean("autoApprove", false)
+        set(v) = sp.edit().putBoolean("autoApprove", v).apply()
+
+    /** "" — пробуем tools через API, "text" — сервис их не принял, вызываем текстом. */
+    var toolMode: String
+        get() = sp.getString("toolMode", "") ?: ""
+        set(v) = sp.edit().putString("toolMode", v).apply()
 }
 
 /** Хранилище чатов на телефоне. */

@@ -1,0 +1,407 @@
+package ru.greenmain.chat
+
+import android.app.Application
+import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+/** Ответ, который модель пишет прямо сейчас. */
+data class Live(
+    val chatId: String,
+    val startedAt: Long,
+    val thinking: String = "",
+    val answer: String = "",
+    val answerAt: Long = 0L,
+    /** Что делает агент сейчас, например «Читает: notes.txt». */
+    val status: String = "",
+)
+
+/** Действие, которое ждёт разрешения пользователя. */
+data class Pending(
+    val chatId: String,
+    val title: String,
+    val detail: String,
+    val decision: CompletableDeferred<Boolean>,
+)
+
+/** Делит сырой ответ на (размышления, ответ). Понимает поле reasoning и теги <think>. */
+fun splitThinking(raw: String, reasoning: String): Pair<String, String> {
+    var think = reasoning
+    var answer = raw
+    val open = "<think>"
+    val close = "</think>"
+    val oi = answer.indexOf(open)
+    if (oi >= 0) {
+        val ci = answer.indexOf(close, oi)
+        if (ci >= 0) {
+            think += answer.substring(oi + open.length, ci)
+            answer = answer.substring(0, oi) + answer.substring(ci + close.length)
+        } else {
+            think += answer.substring(oi + open.length)
+            answer = answer.substring(0, oi)
+        }
+    } else {
+        val ci = answer.indexOf(close)
+        if (ci >= 0) {
+            think += answer.substring(0, ci)
+            answer = answer.substring(ci + close.length)
+        }
+    }
+    return think.trim() to answer.trim()
+}
+
+private const val MAX_STEPS = 25
+
+/**
+ * Состояние всего приложения. Живёт, пока жив процесс, поэтому ответ продолжает
+ * приходить, даже если экран закрыт или приложение свёрнуто.
+ */
+object Core {
+    private lateinit var app: Application
+    lateinit var prefs: Prefs
+        private set
+    private lateinit var store: LocalStore
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var job: Job? = null
+    private var inited = false
+
+    var chats by mutableStateOf<List<Chat>>(emptyList())
+        private set
+    var live by mutableStateOf<Live?>(null)
+        private set
+    var pending by mutableStateOf<Pending?>(null)
+        private set
+    var currentChatId by mutableStateOf<String?>(null)
+    var showSettings by mutableStateOf(false)
+    var message by mutableStateOf<String?>(null)
+
+    /** Открыт ли экран приложения прямо сейчас. */
+    @Volatile
+    var appVisible = false
+
+    fun init(ctx: Context) {
+        if (inited) return
+        inited = true
+        app = ctx.applicationContext as Application
+        prefs = Prefs(app)
+        store = LocalStore(app)
+        chats = store.load()
+    }
+
+    private fun commit(list: List<Chat>) {
+        chats = list
+        store.save(list)
+    }
+
+    private fun update(id: String, f: (Chat) -> Chat): Chat? {
+        var result: Chat? = null
+        val list = chats.map {
+            if (it.id == id) f(it).also { c -> result = c } else it
+        }
+        if (result == null) return null
+        commit(list)
+        return result
+    }
+
+    private fun addMessage(id: String, m: Message) {
+        update(id) { it.copy(messages = it.messages + m, updatedAt = m.ts) }
+    }
+
+    fun newChat() {
+        val now = System.currentTimeMillis()
+        val c = Chat(UUID.randomUUID().toString(), "Новый чат", emptyList(), now, now)
+        commit(chats + c)
+        currentChatId = c.id
+    }
+
+    fun deleteChat(id: String) {
+        if (live?.chatId == id) stop()
+        commit(chats.filter { it.id != id })
+        if (currentChatId == id) currentChatId = null
+    }
+
+    fun send(text: String) {
+        val id = currentChatId ?: return
+        val t = text.trim()
+        if (t.isEmpty() || live != null) return
+        val now = System.currentTimeMillis()
+        val userMsg = Message(UUID.randomUUID().toString(), "user", t, now)
+        update(id) {
+            it.copy(
+                title = if (it.messages.isEmpty()) t.take(40) else it.title,
+                messages = it.messages + userMsg,
+                updatedAt = now,
+            )
+        } ?: return
+        requestReply(id)
+    }
+
+    /** Повторить запрос, если последним в чате осталось сообщение пользователя или результат инструмента. */
+    fun retry() {
+        val id = currentChatId ?: return
+        if (live != null) return
+        requestReply(id)
+    }
+
+    /** Остановить генерацию; уже полученная часть ответа сохранится. */
+    fun stop() {
+        job?.cancel()
+    }
+
+    fun answerPending(ok: Boolean) {
+        pending?.decision?.complete(ok)
+    }
+
+    private fun requestReply(id: String) {
+        if (chats.none { it.id == id } || live != null) return
+        live = Live(id, System.currentTimeMillis())
+        ChatService.start(app)
+        job = scope.launch { runAgent(id) }
+    }
+
+    private fun promptFor(agent: Boolean): String {
+        val user = prefs.systemPrompt
+        if (!agent) return user
+        return if (user.isBlank()) Tools.PROMPT else user + "\n\n" + Tools.PROMPT
+    }
+
+    /** Цикл агента: запрос к модели → вызовы инструментов → снова запрос, пока модель не ответит текстом. */
+    private suspend fun runAgent(id: String) {
+        var started = System.currentTimeMillis()
+        var pc = ""
+        var pr = ""
+        var outstanding: List<ToolCall> = emptyList()
+        var switched = false
+        try {
+            var step = 0
+            while (true) {
+                step++
+                started = System.currentTimeMillis()
+                pc = ""
+                pr = ""
+                live = Live(id, started)
+                val agentOn = prefs.agent
+                val sendTools = agentOn && prefs.toolMode != "text"
+                val history = chats.first { it.id == id }.messages
+                var lastUi = 0L
+                val r = try {
+                    ModelClient.stream(
+                        prefs.modelUrl, prefs.apiKey, prefs.modelName, promptFor(agentOn), history,
+                        if (sendTools) Tools.schema() else null,
+                    ) { c, rs ->
+                        pc = c
+                        pr = rs
+                        val n = System.currentTimeMillis()
+                        if (n - lastUi >= 50) {
+                            lastUi = n
+                            updateLive(c, rs)
+                        }
+                    }
+                } catch (e: ApiException) {
+                    if (sendTools && (e.code == 400 || e.code == 422)) {
+                        // Сервис не принял tools — переходим на вызов инструментов текстом.
+                        prefs.toolMode = "text"
+                        switched = true
+                        continue
+                    }
+                    throw e
+                }
+                switched = false
+
+                val answerAt = live?.answerAt ?: 0L
+                val (_, answer) = splitThinking(r.content, r.reasoning)
+                var calls = r.toolCalls
+                val native = calls.isNotEmpty()
+                if (!native && agentOn) calls = TextTools.parse(answer)
+
+                appendAssistant(
+                    id, started, r.content, r.reasoning, r.promptTokens, r.completionTokens,
+                    if (native) toolCallsJson(calls) else "", answerAt, stopped = false,
+                    final = calls.isEmpty(),
+                )
+                pc = ""
+                pr = ""
+
+                if (calls.isEmpty()) {
+                    endRun()
+                    notifyIfHidden(id, answer.ifBlank { "Ответ готов" })
+                    return
+                }
+
+                outstanding = if (native) calls else emptyList()
+                if (step >= MAX_STEPS) {
+                    fillOutstanding(id, outstanding, "Лимит шагов исчерпан")
+                    message = "Агент остановлен: достигнут лимит в $MAX_STEPS шагов"
+                    endRun()
+                    return
+                }
+                for (c in calls) {
+                    val (res, err) = runTool(id, c)
+                    addMessage(
+                        id,
+                        Message(
+                            id = UUID.randomUUID().toString(),
+                            role = "tool",
+                            content = res,
+                            ts = System.currentTimeMillis(),
+                            toolCallId = if (c.native) c.id else "",
+                            toolName = c.name,
+                            toolArgs = c.args,
+                            isError = err,
+                        ),
+                    )
+                    outstanding = outstanding.filter { it.id != c.id }
+                }
+            }
+        } catch (e: CancellationException) {
+            fillOutstanding(id, outstanding, "Отменено пользователем")
+            if (pc.isNotBlank() || pr.isNotBlank()) {
+                appendAssistant(id, started, pc, pr, 0, 0, "", live?.answerAt ?: 0L, stopped = true, final = true)
+            }
+            endRun()
+            throw e
+        } catch (e: Exception) {
+            if (switched) prefs.toolMode = ""
+            fillOutstanding(id, outstanding, "Ошибка: ${e.message ?: e.javaClass.simpleName}")
+            fail(id, e)
+        }
+    }
+
+    private suspend fun runTool(id: String, c: ToolCall): Pair<String, Boolean> {
+        live = Live(id, System.currentTimeMillis(), status = Tools.describe(c))
+        if (Tools.needsApproval(c.name) && !prefs.autoApprove) {
+            if (!askApproval(id, c)) return "Пользователь отклонил это действие." to true
+            live = Live(id, System.currentTimeMillis(), status = Tools.describe(c))
+        }
+        return Tools.execute(app, c)
+    }
+
+    private suspend fun askApproval(id: String, c: ToolCall): Boolean {
+        val d = CompletableDeferred<Boolean>()
+        pending = Pending(id, Tools.describe(c), Tools.detail(c), d)
+        if (!appVisible) Notify.done(app, id, "Нужно разрешение", Tools.describe(c))
+        try {
+            return d.await()
+        } finally {
+            pending = null
+        }
+    }
+
+    /** Закрывает «висящие» вызовы инструментов, иначе следующий запрос к API будет отклонён. */
+    private fun fillOutstanding(id: String, calls: List<ToolCall>, note: String) {
+        for (c in calls) {
+            addMessage(
+                id,
+                Message(
+                    id = UUID.randomUUID().toString(),
+                    role = "tool",
+                    content = note,
+                    ts = System.currentTimeMillis(),
+                    toolCallId = c.id,
+                    toolName = c.name,
+                    toolArgs = c.args,
+                    isError = true,
+                ),
+            )
+        }
+    }
+
+    private fun endRun() {
+        live = null
+        pending = null
+        ChatService.stop(app)
+    }
+
+    private fun updateLive(rawContent: String, rawReasoning: String) {
+        val cur = live ?: return
+        val (t, a) = splitThinking(rawContent, rawReasoning)
+        val answerAt = if (cur.answerAt == 0L && a.isNotEmpty()) System.currentTimeMillis() else cur.answerAt
+        live = cur.copy(thinking = t, answer = TextTools.strip(a), answerAt = answerAt)
+    }
+
+    private fun appendAssistant(
+        id: String,
+        started: Long,
+        rawContent: String,
+        rawReasoning: String,
+        promptTokens: Int,
+        completionTokens: Int,
+        toolCalls: String,
+        answerAt: Long,
+        stopped: Boolean,
+        final: Boolean,
+    ) {
+        val now = System.currentTimeMillis()
+        val (think, answer) = splitThinking(rawContent, rawReasoning)
+        if (stopped && answer.isBlank() && think.isBlank()) return
+
+        val estimated = completionTokens <= 0
+        val tokens = if (estimated) maxOf(1, (rawContent.length + rawReasoning.length) / 3) else completionTokens
+        val thinkMs = if (think.isNotEmpty()) (if (answerAt > 0L) answerAt else now) - started else 0L
+        val text = when {
+            answer.isNotBlank() -> answer
+            stopped -> "(остановлено)"
+            final -> "(пустой ответ)"
+            else -> ""
+        }
+        addMessage(
+            id,
+            Message(
+                id = UUID.randomUUID().toString(),
+                role = "assistant",
+                content = text,
+                ts = now,
+                thinking = think,
+                thinkMs = thinkMs,
+                totalMs = now - started,
+                completionTokens = tokens,
+                promptTokens = promptTokens,
+                approx = estimated,
+                toolCalls = toolCalls,
+            ),
+        )
+    }
+
+    private fun fail(id: String, e: Exception) {
+        endRun()
+        val text = "Ошибка: ${e.message ?: e.javaClass.simpleName}"
+        message = text
+        if (!appVisible || currentChatId != id) {
+            val title = chats.firstOrNull { it.id == id }?.title ?: "GreenMain"
+            Notify.done(app, id, "Не удалось получить ответ", "$title — $text")
+        }
+    }
+
+    private fun notifyIfHidden(id: String, text: String) {
+        if (appVisible && currentChatId == id) return
+        val title = chats.firstOrNull { it.id == id }?.title ?: "GreenMain"
+        Notify.done(app, id, title, TextTools.strip(text).ifBlank { "Ответ готов" })
+    }
+
+    fun saveSettings(
+        modelUrl: String,
+        apiKey: String,
+        modelName: String,
+        systemPrompt: String,
+        agent: Boolean,
+        autoApprove: Boolean,
+    ) {
+        prefs.modelUrl = modelUrl
+        prefs.apiKey = apiKey
+        prefs.modelName = modelName
+        prefs.systemPrompt = systemPrompt
+        prefs.agent = agent
+        prefs.autoApprove = autoApprove
+        prefs.toolMode = ""
+        showSettings = false
+    }
+}
