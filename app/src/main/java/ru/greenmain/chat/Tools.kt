@@ -54,7 +54,7 @@ object Tools {
     fun schema(): JSONArray = JSONArray().apply {
         put(tool("list_files", "Показать файлы и папки в рабочей папке.",
             JSONObject().put("path", p("string", "Путь относительно рабочей папки. По умолчанию «.»")), listOf()))
-        put(tool("read_file", "Прочитать текстовый файл с номерами строк.",
+        put(tool("read_file", "Прочитать текстовый файл с номерами строк. Файлы Word, PowerPoint, Excel и OpenDocument читает как текст.",
             JSONObject()
                 .put("path", p("string", "Путь к файлу"))
                 .put("offset", p("integer", "С какой строки начать (с 1)"))
@@ -85,13 +85,13 @@ object Tools {
 Ты работаешь как агент в приложении GreenMain на телефоне. У тебя есть рабочая папка, и ты можешь действовать сам, а не только советовать.
 Инструменты:
 - list_files(path) — список файлов
-- read_file(path, offset, limit) — прочитать файл
+- read_file(path, offset, limit) — прочитать файл (docx, pptx, xlsx, odt читает как текст)
 - write_file(path, content) — создать или перезаписать файл
 - edit_file(path, old_string, new_string, replace_all) — точечная правка файла
 - search(pattern, path) — поиск по файлам
 - fetch_url(url) — открыть веб-страницу
 - run_command(command) — команда оболочки Android (ограниченный набор: ls, cat, grep, mkdir, cp, mv, rm и другое)
-Файлы, которые прислал пользователь, лежат в папке uploads/ рабочей папки. Перед правкой файла прочитай его. Работай по шагам, после каждого результата решай, что делать дальше. Когда задача выполнена, коротко скажи, что сделано.
+Файлы, которые прислал пользователь, лежат в папке uploads/ рабочей папки. Пути с пробелами и скобками в run_command обязательно бери в кавычки. Перед правкой файла прочитай его. Работай по шагам, после каждого результата решай, что делать дальше. Когда задача выполнена, коротко скажи, что сделано.
 Если вызов инструментов через API недоступен, вызови инструмент блоком в ответе, по одному за раз, и дождись результата:
 ```tool
 {"name": "read_file", "arguments": {"path": "notes.txt"}}
@@ -163,7 +163,7 @@ object Tools {
                 )
                 "search" -> search(ctx, a.getString("pattern"), a.optString("path", "."))
                 "fetch_url" -> fetchUrl(a.getString("url"))
-                "run_command" -> runCommand(ctx, a.getString("command"))
+                "run_command" -> return@withContext runCommand(ctx, a.getString("command"))
                 else -> return@withContext "Неизвестный инструмент: ${c.name}" to true
             }
             out to false
@@ -207,9 +207,31 @@ object Tools {
         return if (items.isEmpty()) "(папка пуста)" else items.joinToString("\n")
     }
 
+    private fun isBinary(f: File): Boolean = try {
+        f.inputStream().use { s ->
+            val buf = ByteArray(4096)
+            val n = s.read(buf)
+            n > 0 && buf.take(n).any { it == 0.toByte() }
+        }
+    } catch (e: Exception) {
+        false
+    }
+
     private fun readFile(ctx: Context, path: String, offset: Int, limit: Int): String {
         val f = resolve(ctx, path)
         if (!f.isFile) throw IllegalArgumentException("файл не найден: $path")
+        if (f.length() > 50_000_000) throw IllegalArgumentException("файл слишком большой")
+        val office = f.name.substringAfterLast('.', "").lowercase() in Docs.EXT
+        if (office) {
+            return cap(Docs.text(f) ?: throw IllegalArgumentException("не удалось прочитать текст из файла"))
+        }
+        if (isBinary(f)) {
+            throw IllegalArgumentException(
+                "это двоичный файл, текст из него прочитать нельзя. " +
+                    "Word, PowerPoint, Excel и OpenDocument читаются этим инструментом как текст; " +
+                    "PDF и картинки модель видит только во вложении сообщения"
+            )
+        }
         if (f.length() > 5_000_000) throw IllegalArgumentException("файл слишком большой")
         val lines = f.readLines()
         val from = (offset - 1).coerceAtLeast(0)
@@ -249,7 +271,7 @@ object Tools {
         val out = StringBuilder()
         var n = 0
         for (f in root.walkTopDown()) {
-            if (!f.isFile || f.length() > 1_000_000) continue
+            if (!f.isFile || f.length() > 1_000_000 || isBinary(f)) continue
             val lines = try { f.readLines() } catch (e: Exception) { continue }
             for ((i, line) in lines.withIndex()) {
                 if (re.containsMatchIn(line)) {
@@ -286,7 +308,7 @@ object Tools {
         }
     }
 
-    private suspend fun runCommand(ctx: Context, cmd: String): String {
+    private suspend fun runCommand(ctx: Context, cmd: String): Pair<String, Boolean> {
         val ws = workspace(ctx)
         val pb = ProcessBuilder("/system/bin/sh", "-c", cmd).directory(ws).redirectErrorStream(true)
         pb.environment()["HOME"] = ws.path
@@ -329,7 +351,7 @@ object Tools {
         }
         val text = synchronized(sb) { sb.toString() }.trimEnd()
         val tail = if (timedOut) "\n[превышено время 30 с, процесс остановлен]" else "\n[код выхода: $code]"
-        return cap(if (text.isEmpty()) "(нет вывода)$tail" else text + tail)
+        return cap(if (text.isEmpty()) "(нет вывода)$tail" else text + tail) to (timedOut || code != 0)
     }
 }
 

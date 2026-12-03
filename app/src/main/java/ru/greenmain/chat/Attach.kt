@@ -108,8 +108,14 @@ object Attach {
 
     private fun uploadsDir(ctx: Context) = File(Tools.workspace(ctx), "uploads").apply { mkdirs() }
 
-    private fun sanitize(name: String): String =
-        name.replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001f]"), "_").trim().ifEmpty { "file" }.take(120)
+    /** Безопасное имя для рабочей папки: без пробелов, скобок и тире, чтобы пути не ломали команды. */
+    fun sanitize(name: String): String {
+        val ext = name.substringAfterLast('.', "")
+        val base = if (ext.isEmpty() || ext.length > 8) name else name.dropLast(ext.length + 1)
+        val b = base.replace(Regex("[^\\p{L}\\p{N}._-]+"), "_").trim('_', '.').ifEmpty { "file" }.take(100)
+        val e = ext.replace(Regex("[^\\p{L}\\p{N}]+"), "")
+        return if (e.isEmpty() || e.length > 8) b else "$b.$e"
+    }
 
     private fun uniqueFile(dir: File, name: String): File {
         var f = File(dir, name)
@@ -139,7 +145,11 @@ object Attach {
                 mime == "application/pdf" || ext == "pdf" -> renderPdf(f, out, name, ws, size) ?: plain
                 ext == "zip" || mime == "application/zip" || mime == "application/x-zip-compressed" ->
                     unzip(f, out, name, size) ?: plain
-                ext == "docx" -> docxText(f, out)?.let { Attachment(name, "text", textPath = it.path, ws = ws, size = size) } ?: plain
+                ext in Docs.EXT -> Docs.text(f)?.let {
+                    val t = File(out, "text.txt")
+                    t.writeText(it.take(MAX_TEXT))
+                    Attachment(name, "text", textPath = t.path, ws = ws, size = size)
+                } ?: plain
                 mime.startsWith("text/") || ext in TEXT_EXT || mime in TEXT_MIMES -> textFile(f, out, name, ws, size) ?: plain
                 ext.isEmpty() || mime == "application/octet-stream" -> textFile(f, out, name, ws, size) ?: plain
                 else -> plain
@@ -171,27 +181,6 @@ object Attach {
         return Attachment(name, "text", textPath = t.path, ws = ws, size = size, note = if (truncated) "прочитано начало файла" else "")
     }
 
-    private fun docxText(f: File, out: File): File? {
-        ZipInputStream(f.inputStream()).use { zip ->
-            while (true) {
-                val e = zip.nextEntry ?: return null
-                if (e.name == "word/document.xml") {
-                    val xml = zip.readBytes().toString(Charsets.UTF_8)
-                    val text = xml
-                        .replace(Regex("</w:p>"), "\n")
-                        .replace(Regex("<w:tab/>"), "\t")
-                        .replace(Regex("<[^>]+>"), "")
-                        .replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"")
-                        .trim()
-                    if (text.isEmpty()) return null
-                    val t = File(out, "text.txt")
-                    t.writeText(text.take(MAX_TEXT))
-                    return t
-                }
-            }
-        }
-    }
-
     /**
      * Распаковывает ZIP в uploads/<имя>/ и готовит текст для модели: дерево файлов
      * и содержимое небольших текстовых файлов. Защищено от выхода за папку и «бомб».
@@ -221,13 +210,19 @@ object Attach {
         var budget = 100_000
         var inlined = 0
         for ((rel, len) in extracted) {
-            if (budget <= 0 || len > 30_000 || len == 0L) continue
+            if (budget <= 0 || len == 0L) continue
             val f = File(dest, rel)
-            val bytes = try { f.readBytes() } catch (e: Exception) { continue }
-            if (bytes.any { it == 0.toByte() }) continue
-            val text = String(bytes, Charsets.UTF_8)
+            val ext = rel.substringAfterLast('.', "").lowercase()
+            val text: String = if (ext in Docs.EXT) {
+                (Docs.text(f) ?: continue).take(40_000)
+            } else {
+                if (len > 30_000) continue
+                val bytes = try { f.readBytes() } catch (e: Exception) { continue }
+                if (bytes.any { it == 0.toByte() }) continue
+                String(bytes, Charsets.UTF_8)
+            }
             sb.append("\n--- ").append(rel).append(" ---\n").append(text).append('\n')
-            budget -= bytes.size
+            budget -= text.length
             inlined++
         }
         if (inlined > 0) sb.append("\n(выше показано содержимое небольших текстовых файлов: $inlined)")
@@ -249,13 +244,17 @@ object Attach {
             while (true) {
                 val e = zip.nextEntry ?: break
                 if (result.size >= 2000) throw IllegalArgumentException("в архиве больше 2000 файлов")
-                val target = File(root, e.name).canonicalFile
-                if (target.path != root.path && !target.path.startsWith(root.path + File.separator)) continue
+                val parts = e.name.split('/').filter { it.isNotEmpty() && it != "." && it != ".." }
+                if (parts.isEmpty()) continue
+                val dirs = parts.dropLast(1).map { sanitize(it) }
+                val parentDir = File(root, dirs.joinToString("/")).canonicalFile
+                if (parentDir.path != root.path && !parentDir.path.startsWith(root.path + File.separator)) continue
                 if (e.isDirectory) {
-                    target.mkdirs()
+                    File(parentDir, sanitize(parts.last())).mkdirs()
                     continue
                 }
-                target.parentFile?.mkdirs()
+                parentDir.mkdirs()
+                val target = uniqueFile(parentDir, sanitize(parts.last()))
                 var len = 0L
                 target.outputStream().use { o ->
                     val buf = ByteArray(16384)
@@ -343,5 +342,60 @@ object Attach {
         } finally {
             pfd.close()
         }
+    }
+}
+
+/** Достаёт текст из офисных файлов (Word, PowerPoint, Excel, OpenDocument). */
+object Docs {
+    val EXT = setOf("docx", "pptx", "xlsx", "odt", "ods", "odp")
+
+    private fun unescape(t: String) = t
+        .replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"")
+        .replace("&apos;", "'").replace("&amp;", "&")
+
+    private fun strip(xml: String) = unescape(xml.replace(Regex("<[^>]+>"), ""))
+
+    private fun entry(z: java.util.zip.ZipFile, name: String): String? {
+        val e = z.getEntry(name) ?: return null
+        return z.getInputStream(e).use { it.readBytes() }.toString(Charsets.UTF_8)
+    }
+
+    fun text(f: File): String? {
+        val ext = f.name.substringAfterLast('.', "").lowercase()
+        if (ext !in EXT) return null
+        val out = try {
+            java.util.zip.ZipFile(f).use { z ->
+                when (ext) {
+                    "docx" -> entry(z, "word/document.xml")?.let {
+                        strip(it.replace("</w:p>", "\n").replace("<w:tab/>", "\t").replace(Regex("<w:br[^>]*/>"), "\n"))
+                    }
+                    "pptx" -> {
+                        val slides = z.entries().toList()
+                            .filter { Regex("ppt/slides/slide\\d+\\.xml").matches(it.name) }
+                            .sortedBy { it.name.filter { c -> c.isDigit() }.toIntOrNull() ?: 0 }
+                        val sb = StringBuilder()
+                        slides.forEachIndexed { i, e ->
+                            val xml = z.getInputStream(e).use { it.readBytes() }.toString(Charsets.UTF_8)
+                            sb.append("--- Слайд ${i + 1} ---\n")
+                            sb.append(strip(xml.replace("</a:p>", "\n"))).append("\n")
+                        }
+                        sb.toString()
+                    }
+                    "xlsx" -> entry(z, "xl/sharedStrings.xml")?.let { xml ->
+                        Regex("(?s)<si>(.*?)</si>").findAll(xml).joinToString("\n") { strip(it.groupValues[1]) } +
+                            "\n(показаны только текстовые ячейки)"
+                    }
+                    else -> entry(z, "content.xml")?.let {
+                        strip(
+                            it.replace(Regex("</text:(p|h)>"), "\n").replace("<text:tab/>", "\t")
+                                .replace("</table:table-cell>", "\t").replace("</table:table-row>", "\n")
+                        )
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            null
+        }
+        return out?.trim()?.ifEmpty { null }
     }
 }

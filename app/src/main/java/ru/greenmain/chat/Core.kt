@@ -11,6 +11,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import java.io.File
@@ -364,6 +367,7 @@ object Core {
         var switched = false
         try {
             var step = 0
+            var retries = 0
             while (true) {
                 val prov = activeProvider ?: throw ApiException("Добавьте провайдера в настройках")
                 step++
@@ -388,6 +392,17 @@ object Core {
                             updateLive(c, rs)
                         }
                     }
+                } catch (e: java.io.IOException) {
+                    // Обрыв связи (в том числе в фоне): пробуем ещё раз, не теряя чат.
+                    currentCoroutineContext().ensureActive()
+                    if (retries < 2) {
+                        retries++
+                        step--
+                        live = Live(id, started, status = "Связь прервалась, повторяю ($retries из 2)…")
+                        delay(2000L * retries)
+                        continue
+                    }
+                    throw e
                 } catch (e: ApiException) {
                     if (sendTools && (e.code == 400 || e.code == 422)) {
                         // Сервис не принял tools — переходим на вызов инструментов текстом.
@@ -398,6 +413,7 @@ object Core {
                     throw e
                 }
                 switched = false
+                retries = 0
 
                 val answerAt = live?.answerAt ?: 0L
                 val (_, answer) = splitThinking(r.content, r.reasoning)
