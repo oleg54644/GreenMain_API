@@ -70,6 +70,7 @@ object Core {
     lateinit var prefs: Prefs
         private set
     private lateinit var store: LocalStore
+    private lateinit var providerStore: ProviderStore
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var job: Job? = null
     private var inited = false
@@ -80,6 +81,18 @@ object Core {
         private set
     var pending by mutableStateOf<Pending?>(null)
         private set
+    var providers by mutableStateOf<List<Provider>>(emptyList())
+        private set
+    var activeId by mutableStateOf("")
+        private set
+    /** Идентификатор провайдера, у которого сейчас загружаются модели, или "editor". */
+    var loadingModels by mutableStateOf<String?>(null)
+        private set
+    /** "new" — форма нового провайдера, иначе id редактируемого. */
+    var editingProvider by mutableStateOf<String?>(null)
+    val activeProvider: Provider?
+        get() = providers.firstOrNull { it.id == activeId } ?: providers.firstOrNull()
+
     var currentChatId by mutableStateOf<String?>(null)
     var showSettings by mutableStateOf(false)
     var message by mutableStateOf<String?>(null)
@@ -95,6 +108,114 @@ object Core {
         prefs = Prefs(app)
         store = LocalStore(app)
         chats = store.load()
+        providerStore = ProviderStore(app)
+        providers = providerStore.load()
+        activeId = prefs.activeProvider
+        if (providers.isEmpty() && prefs.modelUrl.isNotBlank()) {
+            // Переносим подключение из прошлой версии в первого провайдера.
+            val p = Provider(
+                UUID.randomUUID().toString(),
+                hostOf(prefs.modelUrl).ifEmpty { "Мой сервис" },
+                prefs.modelUrl,
+                prefs.apiKey,
+                if (prefs.modelName.isNotBlank()) listOf(prefs.modelName) else emptyList(),
+                prefs.modelName,
+            )
+            commitProviders(listOf(p))
+            activeId = p.id
+            prefs.activeProvider = p.id
+            refreshModels(p.id)
+        }
+    }
+
+    private fun commitProviders(list: List<Provider>) {
+        providers = list
+        providerStore.save(list)
+    }
+
+    fun selectModel(providerId: String, model: String) {
+        activeId = providerId
+        prefs.activeProvider = providerId
+        commitProviders(providers.map { if (it.id == providerId) it.copy(selected = model) else it })
+    }
+
+    fun deleteProvider(id: String) {
+        val rest = providers.filter { it.id != id }
+        commitProviders(rest)
+        if (activeId == id) {
+            activeId = rest.firstOrNull()?.id ?: ""
+            prefs.activeProvider = activeId
+        }
+        editingProvider = null
+    }
+
+    private fun applyModels(id: String, models: List<String>) {
+        commitProviders(
+            providers.map {
+                if (it.id != id) it
+                else it.copy(
+                    models = models,
+                    selected = if (it.selected in models) it.selected else models.firstOrNull() ?: it.selected,
+                )
+            }
+        )
+    }
+
+    /** Обновляет список моделей уже сохранённого провайдера. */
+    fun refreshModels(id: String) {
+        val p = providers.firstOrNull { it.id == id } ?: return
+        if (loadingModels != null) return
+        loadingModels = id
+        scope.launch {
+            try {
+                applyModels(id, ModelClient.fetchModels(p.url, p.apiKey))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message = "Не удалось загрузить модели: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                loadingModels = null
+            }
+        }
+    }
+
+    /** Сохраняет провайдера и сразу загружает его модели. */
+    fun saveProvider(existingId: String?, name: String, url: String, key: String, manualModel: String) {
+        if (loadingModels != null) return
+        val id = existingId ?: UUID.randomUUID().toString()
+        val old = providers.firstOrNull { it.id == id }
+        val cleanUrl = url.trim()
+        val cleanKey = key.trim()
+        val title = name.trim().ifEmpty { hostOf(cleanUrl).ifEmpty { "Провайдер" } }
+        loadingModels = "editor"
+        scope.launch {
+            var models = old?.models ?: emptyList()
+            var err: String? = null
+            try {
+                models = ModelClient.fetchModels(cleanUrl, cleanKey)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                err = e.message ?: e.javaClass.simpleName
+            }
+            val manual = manualModel.trim()
+            if (manual.isNotEmpty() && manual !in models) models = listOf(manual) + models
+            val selected = when {
+                manual.isNotEmpty() -> manual
+                old != null && old.selected in models -> old.selected
+                else -> models.firstOrNull() ?: ""
+            }
+            val p = Provider(id, title, cleanUrl, cleanKey, models, selected)
+            commitProviders(if (old == null) providers + p else providers.map { if (it.id == id) p else it })
+            if (old == null || activeId.isEmpty()) {
+                activeId = id
+                prefs.activeProvider = id
+            }
+            editingProvider = null
+            loadingModels = null
+            message = if (err != null) "Провайдер сохранён, но модели не загрузились: $err"
+            else "Загружено моделей: ${models.size}"
+        }
     }
 
     private fun commit(list: List<Chat>) {
@@ -184,6 +305,7 @@ object Core {
         try {
             var step = 0
             while (true) {
+                val prov = activeProvider ?: throw ApiException("Добавьте провайдера в настройках")
                 step++
                 started = System.currentTimeMillis()
                 pc = ""
@@ -195,7 +317,7 @@ object Core {
                 var lastUi = 0L
                 val r = try {
                     ModelClient.stream(
-                        prefs.modelUrl, prefs.apiKey, prefs.modelName, promptFor(agentOn), history,
+                        prov.url, prov.apiKey, prov.selected, promptFor(agentOn), history,
                         if (sendTools) Tools.schema() else null,
                     ) { c, rs ->
                         pc = c
@@ -387,17 +509,7 @@ object Core {
         Notify.done(app, id, title, TextTools.strip(text).ifBlank { "Ответ готов" })
     }
 
-    fun saveSettings(
-        modelUrl: String,
-        apiKey: String,
-        modelName: String,
-        systemPrompt: String,
-        agent: Boolean,
-        autoApprove: Boolean,
-    ) {
-        prefs.modelUrl = modelUrl
-        prefs.apiKey = apiKey
-        prefs.modelName = modelName
+    fun saveSettings(systemPrompt: String, agent: Boolean, autoApprove: Boolean) {
         prefs.systemPrompt = systemPrompt
         prefs.agent = agent
         prefs.autoApprove = autoApprove

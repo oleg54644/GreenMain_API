@@ -261,9 +261,70 @@ object ModelClient {
     /** Если указан только адрес (например .../v1), дописывает /chat/completions. */
     fun normalizeUrl(raw: String): String {
         val u = raw.trim().trimEnd('/')
-        return if (u.endsWith("/chat/completions") || u.endsWith("/completions")) u
-        else if (u.endsWith("/v1")) "$u/chat/completions"
-        else u
+        val path = runCatching { java.net.URI(u).path }.getOrNull().orEmpty()
+        return when {
+            u.endsWith("/chat/completions") || u.endsWith("/completions") -> u
+            u.endsWith("/v1") -> "$u/chat/completions"
+            path.isEmpty() -> "$u/v1/chat/completions"
+            else -> u
+        }
+    }
+
+    /** Загружает список моделей провайдера (GET .../models). */
+    suspend fun fetchModels(url: String, apiKey: String): List<String> = withContext(Dispatchers.IO) {
+        if (url.isBlank()) throw ApiException("Укажите ссылку")
+        val base = url.trim().trimEnd('/').removeSuffix("/chat/completions").removeSuffix("/completions").trimEnd('/')
+        val candidates = if (base.endsWith("/v1")) listOf("$base/models") else listOf("$base/models", "$base/v1/models")
+        var lastError = "список моделей не найден"
+        for (u in candidates) {
+            try {
+                val rb = Request.Builder().url(u).get()
+                if (apiKey.isNotBlank()) {
+                    rb.header("Authorization", "Bearer $apiKey")
+                    rb.header("x-api-key", apiKey)
+                }
+                Net.client.newCall(rb.build()).execute().use { r ->
+                    val text = r.body?.string().orEmpty()
+                    if (!r.isSuccessful) {
+                        lastError = "${r.code}: ${text.take(150)}"
+                        return@use
+                    }
+                    val list = parseModels(text)
+                    if (list.isNotEmpty()) return@withContext list
+                    lastError = "в ответе нет моделей"
+                }
+            } catch (e: java.io.IOException) {
+                lastError = e.message ?: "нет соединения"
+            }
+        }
+        throw ApiException(lastError)
+    }
+
+    private fun parseModels(text: String): List<String> {
+        val ids = mutableListOf<String>()
+        fun take(arr: JSONArray?) {
+            if (arr == null) return
+            for (i in 0 until arr.length()) {
+                val v = arr.opt(i)
+                if (v is String) ids.add(v)
+                else if (v is JSONObject) {
+                    val s = v.str("id").ifEmpty { v.str("model") }.ifEmpty { v.str("name") }
+                    if (s.isNotEmpty()) ids.add(s)
+                }
+            }
+        }
+        try {
+            val t = text.trim()
+            if (t.startsWith("[")) take(JSONArray(t))
+            else {
+                val o = JSONObject(t)
+                take(o.optJSONArray("data"))
+                if (ids.isEmpty()) take(o.optJSONArray("models"))
+            }
+        } catch (e: Exception) {
+            return emptyList()
+        }
+        return ids.distinct()
     }
 
     /** Достаёт текст ответа из самых распространённых форматов. */

@@ -21,6 +21,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -54,6 +55,8 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
@@ -62,11 +65,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
@@ -163,11 +168,16 @@ fun GreenMainApp(vm: AppViewModel) {
     }
 
     BackHandler(enabled = vm.showSettings || vm.currentChatId != null) {
-        if (vm.showSettings) vm.showSettings = false else vm.currentChatId = null
+        when {
+            Core.editingProvider != null -> Core.editingProvider = null
+            vm.showSettings -> vm.showSettings = false
+            else -> vm.currentChatId = null
+        }
     }
 
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         when {
+            vm.showSettings && Core.editingProvider != null -> ProviderEditor()
             vm.showSettings -> SettingsScreen(vm)
             vm.currentChatId != null -> ChatScreen(vm)
             else -> ChatListScreen(vm)
@@ -218,9 +228,9 @@ private fun formatTime(ts: Long): String {
 fun ChatListScreen(vm: AppViewModel) {
     var toDelete by remember { mutableStateOf<Chat?>(null) }
     val chats = vm.visibleChats
-    val url = vm.prefs.modelUrl
-    val connected = url.isNotBlank()
-    val host = remember(url) { runCatching { Uri.parse(url).host }.getOrNull().orEmpty() }
+    val prov = Core.activeProvider
+    val connected = prov != null
+    val host = prov?.let { it.name + if (it.selected.isNotBlank()) " · " + it.selected else "" }.orEmpty()
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
@@ -388,7 +398,7 @@ private fun EmptyState(modelReady: Boolean, onSettings: () -> Unit) {
         Spacer(Modifier.height(8.dp))
         Text(
             if (modelReady) "Нажмите «Новый чат» и напишите своей модели."
-            else "Откройте настройки и вставьте ссылку на сервис и ключ API.",
+            else "Откройте настройки и добавьте провайдера: ссылку и ключ API.",
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
@@ -448,6 +458,7 @@ fun ChatScreen(vm: AppViewModel) {
     }
 
     var input by rememberSaveable { mutableStateOf("") }
+    var showSheet by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val last = chat.messages.lastOrNull()
     val live = vm.live?.takeIf { it.chatId == chat.id }
@@ -539,13 +550,23 @@ fun ChatScreen(vm: AppViewModel) {
             value = input,
             onChange = { input = it },
             sending = vm.sending,
+            modelLabel = Core.activeProvider?.let {
+                (it.selected.ifBlank { "Модель не выбрана" }) + "  ·  " + it.name
+            } ?: "Выбрать модель",
+            onModel = { showSheet = true },
             onStop = { vm.stop() },
             onSend = {
                 vm.send(input)
                 input = ""
             },
         )
+        ChatSheetHost(showSheet) { showSheet = false }
     }
+}
+
+@Composable
+private fun ChatSheetHost(show: Boolean, onDismiss: () -> Unit) {
+    if (show) ModelSheet(onDismiss)
 }
 
 @Composable
@@ -816,63 +837,202 @@ private fun Composer(
     value: String,
     onChange: (String) -> Unit,
     sending: Boolean,
+    modelLabel: String,
+    onModel: () -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit,
 ) {
-    Row(
+    Column(
         Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
             .imePadding()
-            .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 12.dp),
-        verticalAlignment = Alignment.Bottom,
+            .padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 12.dp),
     ) {
         Surface(
-            shape = RoundedCornerShape(26.dp),
+            shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surfaceVariant,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.clickable(onClick = onModel),
         ) {
-            TextField(
-                value = value,
-                onValueChange = onChange,
-                placeholder = { Text("Напишите сообщение") },
-                maxLines = 6,
-                colors = TextFieldDefaults.colors(
-                    focusedContainerColor = Color.Transparent,
-                    unfocusedContainerColor = Color.Transparent,
-                    disabledContainerColor = Color.Transparent,
-                    focusedIndicatorColor = Color.Transparent,
-                    unfocusedIndicatorColor = Color.Transparent,
-                    disabledIndicatorColor = Color.Transparent,
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        Spacer(Modifier.width(8.dp))
-        if (sending) {
-            FilledIconButton(
-                onClick = onStop,
-                modifier = Modifier.size(52.dp),
-                colors = IconButtonDefaults.filledIconButtonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                ),
+            Row(
+                Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(Modifier.size(16.dp).background(MaterialTheme.colorScheme.onPrimary, RoundedCornerShape(3.dp)))
+                Text(
+                    modelLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 260.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text("▾", color = MaterialTheme.colorScheme.primary)
             }
-        } else {
-            FilledIconButton(
-                onClick = onSend,
-                enabled = value.isNotBlank(),
-                modifier = Modifier.size(52.dp),
-                colors = IconButtonDefaults.filledIconButtonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                    disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                    disabledContentColor = MaterialTheme.colorScheme.outline,
-                ),
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.Bottom) {
+            Surface(
+                shape = RoundedCornerShape(26.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.weight(1f),
             ) {
-                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Отправить")
+                TextField(
+                    value = value,
+                    onValueChange = onChange,
+                    placeholder = { Text("Напишите сообщение") },
+                    maxLines = 6,
+                    colors = TextFieldDefaults.colors(
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent,
+                        disabledContainerColor = Color.Transparent,
+                        focusedIndicatorColor = Color.Transparent,
+                        unfocusedIndicatorColor = Color.Transparent,
+                        disabledIndicatorColor = Color.Transparent,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            if (sending) {
+                FilledIconButton(
+                    onClick = onStop,
+                    modifier = Modifier.size(52.dp),
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ),
+                ) {
+                    Box(Modifier.size(16.dp).background(MaterialTheme.colorScheme.onPrimary, RoundedCornerShape(3.dp)))
+                }
+            } else {
+                FilledIconButton(
+                    onClick = onSend,
+                    enabled = value.isNotBlank(),
+                    modifier = Modifier.size(52.dp),
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        disabledContentColor = MaterialTheme.colorScheme.outline,
+                    ),
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Отправить")
+                }
+            }
+        }
+    }
+}
+
+/* ---------- Выбор модели ---------- */
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ModelSheet(onDismiss: () -> Unit) {
+    val state = rememberModalBottomSheetState(skipPartiallyExpanded = false)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = state,
+        containerColor = MaterialTheme.colorScheme.background,
+    ) {
+        val providers = Core.providers
+        val active = Core.activeProvider
+        LazyColumn(
+            modifier = Modifier.navigationBarsPadding(),
+            contentPadding = PaddingValues(bottom = 16.dp),
+        ) {
+            item(key = "title") {
+                Text(
+                    "Модель",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 8.dp),
+                )
+            }
+            if (providers.isEmpty()) {
+                item(key = "empty") {
+                    Text(
+                        "Провайдеров пока нет. Добавьте ссылку и ключ API, и список моделей загрузится сам.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+                    )
+                }
+            }
+            for (p in providers) {
+                item(key = "h" + p.id) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 24.dp, end = 12.dp, top = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                p.name,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                hostOf(p.url),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.outline,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (Core.loadingModels == p.id) {
+                            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(12.dp))
+                        } else {
+                            TextButton(onClick = { Core.refreshModels(p.id) }) { Text("Обновить") }
+                        }
+                    }
+                }
+                if (p.models.isEmpty()) {
+                    item(key = "e" + p.id) {
+                        Text(
+                            "Список моделей пуст. Нажмите «Обновить» или впишите модель вручную в настройках провайдера.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+                items(p.models, key = { p.id + "|" + it }) { model ->
+                    val chosen = active?.id == p.id && p.selected == model
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                Core.selectModel(p.id, model)
+                                onDismiss()
+                            }
+                            .padding(horizontal = 24.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            model,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = if (chosen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground,
+                            fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (chosen) Text("✓", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+            item(key = "add") {
+                TextButton(
+                    onClick = {
+                        onDismiss()
+                        Core.showSettings = true
+                        Core.editingProvider = "new"
+                    },
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                ) { Text("+ Добавить провайдера") }
             }
         }
     }
@@ -883,15 +1043,10 @@ private fun Composer(
 @Composable
 fun SettingsScreen(vm: AppViewModel) {
     val p = vm.prefs
-    var modelUrl by rememberSaveable { mutableStateOf(p.modelUrl) }
-    var apiKey by rememberSaveable { mutableStateOf(p.apiKey) }
-    var modelName by rememberSaveable { mutableStateOf(p.modelName) }
     var systemPrompt by rememberSaveable { mutableStateOf(p.systemPrompt) }
-    var showSecrets by rememberSaveable { mutableStateOf(false) }
     var agent by rememberSaveable { mutableStateOf(p.agent) }
     var autoApprove by rememberSaveable { mutableStateOf(p.autoApprove) }
     val fieldShape = RoundedCornerShape(14.dp)
-    val secretMask = if (showSecrets) VisualTransformation.None else PasswordVisualTransformation()
 
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         Row(
@@ -921,50 +1076,55 @@ fun SettingsScreen(vm: AppViewModel) {
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Text(
-                "Подключение",
+                "Провайдеры",
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onBackground,
             )
-            OutlinedTextField(
-                value = modelUrl,
-                onValueChange = { modelUrl = it },
-                label = { Text("Ссылка на ваш сервис") },
-                singleLine = true,
-                shape = fieldShape,
-                visualTransformation = secretMask,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            OutlinedTextField(
-                value = apiKey,
-                onValueChange = { apiKey = it },
-                label = { Text("Ключ API") },
-                singleLine = true,
-                shape = fieldShape,
-                visualTransformation = secretMask,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Switch(checked = showSecrets, onCheckedChange = { showSecrets = it })
-                Spacer(Modifier.width(12.dp))
+            if (Core.providers.isEmpty()) {
                 Text(
-                    "Показать ссылку и ключ",
-                    color = MaterialTheme.colorScheme.onBackground,
+                    "Пока нет ни одного. Добавьте ссылку и ключ API, и модели загрузятся сами.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            for (pr in Core.providers) {
+                val isActive = Core.activeProvider?.id == pr.id
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(14.dp))
+                        .clickable { Core.editingProvider = pr.id }
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            pr.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            hostOf(pr.url) + "  ·  моделей: " + pr.models.size,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.outline,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (isActive) {
+                        Text("используется", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+            }
+            TextButton(onClick = { Core.editingProvider = "new" }) { Text("+ Добавить провайдера") }
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(4.dp))
             Text(
                 "Ответы модели",
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onBackground,
-            )
-            OutlinedTextField(
-                value = modelName,
-                onValueChange = { modelName = it },
-                label = { Text("Имя модели (необязательно)") },
-                singleLine = true,
-                shape = fieldShape,
-                modifier = Modifier.fillMaxWidth(),
             )
             OutlinedTextField(
                 value = systemPrompt,
@@ -975,7 +1135,7 @@ fun SettingsScreen(vm: AppViewModel) {
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(4.dp))
             Text(
                 "Агент",
                 style = MaterialTheme.typography.titleMedium,
@@ -1008,7 +1168,7 @@ fun SettingsScreen(vm: AppViewModel) {
         }
 
         Button(
-            onClick = { vm.saveSettings(modelUrl, apiKey, modelName, systemPrompt, agent, autoApprove) },
+            onClick = { vm.saveSettings(systemPrompt, agent, autoApprove) },
             shape = RoundedCornerShape(26.dp),
             modifier = Modifier
                 .fillMaxWidth()
@@ -1017,5 +1177,142 @@ fun SettingsScreen(vm: AppViewModel) {
                 .padding(horizontal = 24.dp, vertical = 12.dp)
                 .height(52.dp),
         ) { Text("Сохранить") }
+    }
+}
+
+/* ---------- Форма провайдера ---------- */
+
+@Composable
+fun ProviderEditor() {
+    val id = Core.editingProvider ?: return
+    val existing = Core.providers.firstOrNull { it.id == id }
+    var name by rememberSaveable(id) { mutableStateOf(existing?.name ?: "") }
+    var url by rememberSaveable(id) { mutableStateOf(existing?.url ?: "") }
+    var key by rememberSaveable(id) { mutableStateOf(existing?.apiKey ?: "") }
+    var manual by rememberSaveable(id) { mutableStateOf("") }
+    var showSecrets by rememberSaveable { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    val busy = Core.loadingModels != null
+    val fieldShape = RoundedCornerShape(14.dp)
+    val mask = if (showSecrets) VisualTransformation.None else PasswordVisualTransformation()
+
+    Column(Modifier.fillMaxSize().statusBarsPadding()) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = { Core.editingProvider = null }) {
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Назад",
+                    tint = MaterialTheme.colorScheme.onBackground,
+                )
+            }
+            Text(
+                if (existing == null) "Новый провайдер" else "Провайдер",
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+        }
+
+        Column(
+            Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = { Text("Название (необязательно)") },
+                singleLine = true,
+                shape = fieldShape,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = url,
+                onValueChange = { url = it },
+                label = { Text("Ссылка на сервис") },
+                singleLine = true,
+                shape = fieldShape,
+                visualTransformation = mask,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = key,
+                onValueChange = { key = it },
+                label = { Text("Ключ API") },
+                singleLine = true,
+                shape = fieldShape,
+                visualTransformation = mask,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(checked = showSecrets, onCheckedChange = { showSecrets = it })
+                Spacer(Modifier.width(12.dp))
+                Text("Показать ссылку и ключ", color = MaterialTheme.colorScheme.onBackground)
+            }
+            OutlinedTextField(
+                value = manual,
+                onValueChange = { manual = it },
+                label = { Text("Модель вручную (необязательно)") },
+                supportingText = { Text("Пригодится, если сервис не отдаёт список моделей") },
+                singleLine = true,
+                shape = fieldShape,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                if (existing == null) "При сохранении список моделей загрузится и сохранится на телефоне."
+                else "Сохранено моделей: ${existing.models.size}. При сохранении список обновится.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (existing != null) {
+                TextButton(onClick = { confirmDelete = true }) {
+                    Text("Удалить провайдера", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
+
+        Button(
+            onClick = { Core.saveProvider(existing?.id, name, url, key, manual) },
+            enabled = url.isNotBlank() && !busy,
+            shape = RoundedCornerShape(26.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 24.dp, vertical = 12.dp)
+                .height(52.dp),
+        ) {
+            if (busy) {
+                CircularProgressIndicator(
+                    Modifier.size(20.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.onPrimary,
+                )
+                Spacer(Modifier.width(12.dp))
+                Text("Загружаю модели…")
+            } else {
+                Text("Сохранить и загрузить модели")
+            }
+        }
+    }
+
+    if (confirmDelete && existing != null) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Удалить провайдера?") },
+            text = { Text("«${existing.name}» и его список моделей будут удалены с телефона. Чаты останутся.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = false
+                    Core.deleteProvider(existing.id)
+                }) { Text("Удалить") }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Отмена") } },
+        )
     }
 }

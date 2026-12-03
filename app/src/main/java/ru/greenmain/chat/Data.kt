@@ -119,10 +119,63 @@ class Prefs(ctx: Context) {
         get() = sp.getBoolean("autoApprove", false)
         set(v) = sp.edit().putBoolean("autoApprove", v).apply()
 
+    /** Идентификатор выбранного провайдера. */
+    var activeProvider: String
+        get() = sp.getString("activeProvider", "") ?: ""
+        set(v) = sp.edit().putString("activeProvider", v).apply()
+
     /** "" — пробуем tools через API, "text" — сервис их не принял, вызываем текстом. */
     var toolMode: String
         get() = sp.getString("toolMode", "") ?: ""
         set(v) = sp.edit().putString("toolMode", v).apply()
+}
+
+/** Провайдер модели: ссылка, ключ и список моделей, сохранённый на телефоне. */
+data class Provider(
+    val id: String,
+    val name: String,
+    val url: String,
+    val apiKey: String,
+    val models: List<String>,
+    val selected: String,
+)
+
+fun hostOf(url: String): String =
+    runCatching { java.net.URI(url.trim()).host }.getOrNull().orEmpty()
+
+class ProviderStore(ctx: Context) {
+    private val file = File(ctx.filesDir, "providers.json")
+
+    @Synchronized
+    fun load(): List<Provider> = try {
+        if (!file.exists()) emptyList() else {
+            val arr = JSONArray(file.readText())
+            (0 until arr.length()).map {
+                val o = arr.getJSONObject(it)
+                val ms = o.optJSONArray("models") ?: JSONArray()
+                Provider(
+                    o.getString("id"), o.optString("name"), o.optString("url"), o.optString("apiKey"),
+                    (0 until ms.length()).map { i -> ms.getString(i) }, o.optString("selected"),
+                )
+            }
+        }
+    } catch (e: Exception) {
+        emptyList()
+    }
+
+    @Synchronized
+    fun save(list: List<Provider>) {
+        val arr = JSONArray()
+        list.forEach {
+            arr.put(
+                JSONObject().put("id", it.id).put("name", it.name).put("url", it.url)
+                    .put("apiKey", it.apiKey).put("models", JSONArray(it.models)).put("selected", it.selected)
+            )
+        }
+        val tmp = File(file.parentFile, "providers.json.tmp")
+        tmp.writeText(arr.toString())
+        tmp.renameTo(file)
+    }
 }
 
 /** Хранилище чатов на телефоне. */
