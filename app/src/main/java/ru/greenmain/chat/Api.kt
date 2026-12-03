@@ -11,6 +11,8 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okio.BufferedSource
 import org.json.JSONArray
 import org.json.JSONObject
+import android.util.Base64
+import java.io.File
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -50,8 +52,12 @@ object ModelClient {
         if (systemPrompt.isNotBlank()) {
             a.put(JSONObject().put("role", "system").put("content", systemPrompt))
         }
+        // Картинки прикладываем только к последним сообщениям, чтобы запрос не разрастался.
+        val withImages = history.filter { it.role == "user" && it.attachments.isNotEmpty() }
+            .takeLast(3).map { it.id }.toSet()
         for (m in history) {
             when {
+                m.role == "user" && m.attachments.isNotEmpty() -> a.put(userWithAttachments(m, m.id in withImages))
                 m.role == "tool" && m.toolCallId.isNotEmpty() -> a.put(
                     JSONObject().put("role", "tool").put("tool_call_id", m.toolCallId).put("content", m.content)
                 )
@@ -67,6 +73,44 @@ object ModelClient {
             }
         }
         return a
+    }
+
+    private fun userWithAttachments(m: Message, images: Boolean): JSONObject {
+        val sb = StringBuilder(m.content)
+        val imgs = ArrayList<JSONObject>()
+        for (at in parseAttachments(m.attachments)) {
+            sb.append("\n\n[Вложение: ").append(at.name)
+            if (at.note.isNotEmpty()) sb.append(" — ").append(at.note)
+            if (at.ws.isNotEmpty()) sb.append("; в рабочей папке: ").append(at.ws)
+            sb.append("]")
+            if (at.textPath.isNotEmpty()) {
+                val t = runCatching { File(at.textPath).readText() }.getOrDefault("")
+                if (t.isNotEmpty()) {
+                    sb.append("\n```\n").append(t.take(60000))
+                    if (t.length > 60000) sb.append("\n…[обрезано]")
+                    sb.append("\n```")
+                }
+            }
+            if (at.paths.isNotEmpty()) {
+                if (images) {
+                    for (p in at.paths) {
+                        val bytes = runCatching { File(p).readBytes() }.getOrNull() ?: continue
+                        imgs.add(
+                            JSONObject().put("type", "image_url").put(
+                                "image_url",
+                                JSONObject().put("url", "data:image/jpeg;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)),
+                            )
+                        )
+                    }
+                } else {
+                    sb.append(" (изображение из старого сообщения не прикладывается)")
+                }
+            }
+        }
+        if (imgs.isEmpty()) return JSONObject().put("role", "user").put("content", sb.toString())
+        val parts = JSONArray().put(JSONObject().put("type", "text").put("text", sb.toString().ifBlank { " " }))
+        imgs.forEach { parts.put(it) }
+        return JSONObject().put("role", "user").put("content", parts)
     }
 
     /**

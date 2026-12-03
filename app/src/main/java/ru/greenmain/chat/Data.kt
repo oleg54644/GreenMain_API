@@ -22,6 +22,8 @@ data class Message(
     val toolName: String = "",
     val toolArgs: String = "",
     val isError: Boolean = false,
+    /** JSON-массив вложений пользователя. */
+    val attachments: String = "",
 )
 
 data class Chat(
@@ -40,6 +42,7 @@ fun Message.toJson(): JSONObject =
         .put("approx", approx)
         .put("toolCalls", toolCalls).put("toolCallId", toolCallId)
         .put("toolName", toolName).put("toolArgs", toolArgs).put("isError", isError)
+        .put("attachments", attachments)
 
 fun JSONObject.toMessage(): Message =
     Message(
@@ -48,6 +51,7 @@ fun JSONObject.toMessage(): Message =
         optInt("completionTokens"), optInt("promptTokens"), optBoolean("approx", false),
         optString("toolCalls", ""), optString("toolCallId", ""),
         optString("toolName", ""), optString("toolArgs", ""), optBoolean("isError", false),
+        optString("attachments", ""),
     )
 
 fun Chat.toJson(): JSONObject {

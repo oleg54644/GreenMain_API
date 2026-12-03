@@ -3,10 +3,15 @@ package ru.greenmain.chat
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
+import java.io.File
 import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -19,7 +24,9 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.animation.AnimatedVisibility
@@ -86,6 +93,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -100,7 +110,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -111,9 +123,42 @@ class MainActivity : ComponentActivity() {
     private val notifPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
+    private val pickPhotos =
+        registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { uris ->
+            if (uris.isNotEmpty()) Core.addUris(uris)
+        }
+
+    private val pickFiles =
+        registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            if (uris.isNotEmpty()) Core.addUris(uris)
+        }
+
+    private var cameraFile: File? = null
+
+    private val takePicture =
+        registerForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+            val f = cameraFile
+            cameraFile = null
+            if (f != null) {
+                if (ok && f.length() > 0) Core.addCameraFile(f) else f.delete()
+            }
+        }
+
+    private fun launchCamera() {
+        val dir = File(cacheDir, "camera").apply { mkdirs() }
+        val f = File(dir, "IMG_" + System.currentTimeMillis() + ".jpg")
+        cameraFile = f
+        takePicture.launch(FileProvider.getUriForFile(this, "$packageName.files", f))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Core.init(this)
+        Core.pickers = Core.Pickers(
+            photo = { pickPhotos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+            files = { pickFiles.launch(arrayOf("*/*")) },
+            camera = { launchCamera() },
+        )
         enableEdgeToEdge()
         Notify.ensureChannels(this)
         handleIntent(intent)
@@ -459,6 +504,7 @@ fun ChatScreen(vm: AppViewModel) {
 
     var input by rememberSaveable { mutableStateOf("") }
     var showSheet by remember { mutableStateOf(false) }
+    var showAttach by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val last = chat.messages.lastOrNull()
     val live = vm.live?.takeIf { it.chatId == chat.id }
@@ -529,7 +575,7 @@ fun ChatScreen(vm: AppViewModel) {
                 ) {
                     items(chat.messages, key = { it.id }) { m ->
                         when (m.role) {
-                            "user" -> UserBubble(m.content)
+                            "user" -> UserBubble(m)
                             "tool" -> ToolCard(m)
                             else -> AssistantBlock(m)
                         }
@@ -554,6 +600,10 @@ fun ChatScreen(vm: AppViewModel) {
                 (it.selected.ifBlank { "Модель не выбрана" }) + "  ·  " + it.name
             } ?: "Выбрать модель",
             onModel = { showSheet = true },
+            draft = Core.draft,
+            attaching = Core.attaching > 0,
+            onAttach = { showAttach = true },
+            onRemove = { Core.removeDraft(it) },
             onStop = { vm.stop() },
             onSend = {
                 vm.send(input)
@@ -561,6 +611,7 @@ fun ChatScreen(vm: AppViewModel) {
             },
         )
         ChatSheetHost(showSheet) { showSheet = false }
+        if (showAttach) AttachSheet { showAttach = false }
     }
 }
 
@@ -570,7 +621,8 @@ private fun ChatSheetHost(show: Boolean, onDismiss: () -> Unit) {
 }
 
 @Composable
-private fun UserBubble(text: String) {
+private fun UserBubble(m: Message) {
+    val atts = remember(m.attachments) { parseAttachments(m.attachments) }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
         Surface(
             color = MaterialTheme.colorScheme.primary,
@@ -583,13 +635,174 @@ private fun UserBubble(text: String) {
             ),
             modifier = Modifier.widthIn(max = 300.dp),
         ) {
-            SelectionContainer {
-                Text(
-                    text,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                    style = MaterialTheme.typography.bodyLarge,
-                )
+            Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                if (atts.isNotEmpty()) AttachmentStrip(atts, null)
+                if (atts.isNotEmpty() && m.content.isNotBlank()) Spacer(Modifier.height(8.dp))
+                if (m.content.isNotBlank()) {
+                    SelectionContainer {
+                        Text(
+                            m.content,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                    }
+                }
             }
+        }
+    }
+}
+
+/** Ряд вложений: фото и страницы PDF — миниатюрами, остальные файлы — плашками с именем. */
+@Composable
+private fun AttachmentStrip(
+    items: List<Attachment>,
+    onRemove: ((Int) -> Unit)?,
+    busy: Boolean = false,
+) {
+    Row(
+        Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        items.forEachIndexed { i, a ->
+            Box {
+                if (a.paths.isNotEmpty()) {
+                    Box {
+                        Thumb(a.paths.first(), 64.dp)
+                        if (a.kind == "pdf") {
+                            Text(
+                                "PDF",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(4.dp)
+                                    .background(Color(0x99000000), RoundedCornerShape(4.dp))
+                                    .padding(horizontal = 4.dp),
+                            )
+                        }
+                    }
+                } else {
+                    Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+                        Row(
+                            Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(if (a.kind == "zip") "🗜" else "📄", fontSize = 16.sp)
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                a.name,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 140.dp),
+                            )
+                        }
+                    }
+                }
+                if (onRemove != null) {
+                    Box(
+                        Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(2.dp)
+                            .size(22.dp)
+                            .background(Color(0xB3000000), CircleShape)
+                            .clickable { onRemove(i) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("✕", color = Color.White, fontSize = 11.sp)
+                    }
+                }
+            }
+        }
+        if (busy) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+    }
+}
+
+@Composable
+private fun Thumb(path: String, size: Dp) {
+    val bmp = remember(path) { decodeThumb(path) }
+    if (bmp != null) {
+        Image(
+            bitmap = bmp.asImageBitmap(),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.size(size).clip(RoundedCornerShape(12.dp)),
+        )
+    } else {
+        Box(Modifier.size(size).background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(12.dp)))
+    }
+}
+
+private fun decodeThumb(path: String): Bitmap? = try {
+    val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(path, o)
+    var s = 1
+    while (maxOf(o.outWidth, o.outHeight) / s > 512) s *= 2
+    BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = s })
+} catch (e: Exception) {
+    null
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AttachSheet(onDismiss: () -> Unit) {
+    val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = state,
+        containerColor = MaterialTheme.colorScheme.background,
+    ) {
+        Column(Modifier.navigationBarsPadding().padding(horizontal = 24.dp).padding(bottom = 24.dp)) {
+            Text(
+                "Добавить к сообщению",
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            Spacer(Modifier.height(16.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                AttachTile("Камера", "📷", Modifier.weight(1f)) {
+                    onDismiss()
+                    Core.pickers?.camera?.invoke()
+                }
+                AttachTile("Фото", "🖼", Modifier.weight(1f)) {
+                    onDismiss()
+                    Core.pickers?.photo?.invoke()
+                }
+                AttachTile("Файлы", "📎", Modifier.weight(1f)) {
+                    onDismiss()
+                    Core.pickers?.files?.invoke()
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            Text(
+                "Фото и страницы PDF модель видит как картинки, текстовые файлы и Word читает как текст, ZIP распаковывается. Любой файл сохраняется в рабочей папке агента (uploads), и модель может работать с ним инструментами.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AttachTile(label: String, icon: String, modifier: Modifier, onClick: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        modifier = modifier.clickable(onClick = onClick),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(vertical = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(icon, fontSize = 30.sp)
+            Spacer(Modifier.height(8.dp))
+            Text(
+                label,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
@@ -839,6 +1052,10 @@ private fun Composer(
     sending: Boolean,
     modelLabel: String,
     onModel: () -> Unit,
+    draft: List<Attachment>,
+    attaching: Boolean,
+    onAttach: () -> Unit,
+    onRemove: (Int) -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit,
 ) {
@@ -849,6 +1066,10 @@ private fun Composer(
             .imePadding()
             .padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 12.dp),
     ) {
+        if (draft.isNotEmpty() || attaching) {
+            AttachmentStrip(draft, onRemove, busy = attaching)
+            Spacer(Modifier.height(8.dp))
+        }
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surfaceVariant,
@@ -872,6 +1093,20 @@ private fun Composer(
         }
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.Bottom) {
+            Box(
+                Modifier
+                    .size(52.dp)
+                    .background(MaterialTheme.colorScheme.surfaceVariant, CircleShape)
+                    .clickable(onClick = onAttach),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Default.Add,
+                    contentDescription = "Прикрепить",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
             Surface(
                 shape = RoundedCornerShape(26.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant,
@@ -908,7 +1143,7 @@ private fun Composer(
             } else {
                 FilledIconButton(
                     onClick = onSend,
-                    enabled = value.isNotBlank(),
+                    enabled = (value.isNotBlank() || draft.isNotEmpty()) && !attaching,
                     modifier = Modifier.size(52.dp),
                     colors = IconButtonDefaults.filledIconButtonColors(
                         containerColor = MaterialTheme.colorScheme.primary,

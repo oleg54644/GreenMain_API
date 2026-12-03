@@ -2,6 +2,7 @@ package ru.greenmain.chat
 
 import android.app.Application
 import android.content.Context
+import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -12,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import java.io.File
 import java.util.UUID
 
 /** Ответ, который модель пишет прямо сейчас. */
@@ -93,7 +95,60 @@ object Core {
     val activeProvider: Provider?
         get() = providers.firstOrNull { it.id == activeId } ?: providers.firstOrNull()
 
-    var currentChatId by mutableStateOf<String?>(null)
+    private var chatIdState by mutableStateOf<String?>(null)
+    var currentChatId: String?
+        get() = chatIdState
+        set(v) {
+            if (v != chatIdState) draft = emptyList()
+            chatIdState = v
+        }
+
+    /** Вложения, прикреплённые к сообщению, которое ещё не отправлено. */
+    var draft by mutableStateOf<List<Attachment>>(emptyList())
+        private set
+    /** Сколько файлов сейчас обрабатывается. */
+    var attaching by mutableStateOf(0)
+        private set
+
+    class Pickers(val photo: () -> Unit, val files: () -> Unit, val camera: () -> Unit)
+    /** Системные окна выбора фото, файлов и камеры; задаются из MainActivity. */
+    var pickers: Pickers? = null
+
+    fun addUris(uris: List<Uri>) {
+        for (u in uris) {
+            attaching++
+            scope.launch {
+                try {
+                    draft = draft + Attach.process(app, u)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    message = e.message ?: "Не удалось прикрепить файл"
+                } finally {
+                    attaching--
+                }
+            }
+        }
+    }
+
+    fun addCameraFile(file: File) {
+        attaching++
+        scope.launch {
+            try {
+                draft = draft + Attach.processFile(app, file, "photo_" + System.currentTimeMillis() + ".jpg", "image/jpeg")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message = e.message ?: "Не удалось прикрепить снимок"
+            } finally {
+                attaching--
+            }
+        }
+    }
+
+    fun removeDraft(index: Int) {
+        draft = draft.filterIndexed { i, _ -> i != index }
+    }
     var showSettings by mutableStateOf(false)
     var message by mutableStateOf<String?>(null)
 
@@ -253,12 +308,17 @@ object Core {
     fun send(text: String) {
         val id = currentChatId ?: return
         val t = text.trim()
-        if (t.isEmpty() || live != null) return
+        val atts = draft
+        if ((t.isEmpty() && atts.isEmpty()) || live != null || attaching > 0) return
         val now = System.currentTimeMillis()
-        val userMsg = Message(UUID.randomUUID().toString(), "user", t, now)
+        val userMsg = Message(
+            UUID.randomUUID().toString(), "user", t, now,
+            attachments = attachmentsToJson(atts),
+        )
+        draft = emptyList()
         update(id) {
             it.copy(
-                title = if (it.messages.isEmpty()) t.take(40) else it.title,
+                title = if (it.messages.isEmpty()) t.ifEmpty { atts.first().name }.take(40) else it.title,
                 messages = it.messages + userMsg,
                 updatedAt = now,
             )
