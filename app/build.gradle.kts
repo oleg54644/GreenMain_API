@@ -12,9 +12,9 @@ android {
         applicationId = "ru.greenmain.chat"
         minSdk = 26
         targetSdk = 34
-        versionCode = 69
+        versionCode = 610
         ndk { abiFilters += "arm64-v8a" }
-        versionName = "6.9"
+        versionName = "6.10"
     }
 
     signingConfigs {
