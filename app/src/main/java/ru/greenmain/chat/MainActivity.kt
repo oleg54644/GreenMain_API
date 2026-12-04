@@ -1430,6 +1430,20 @@ fun SettingsScreen(vm: AppViewModel) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(enabled = !ProxyCtl.coreBusy, onClick = { ProxyCtl.downloadCore() }) { Text("Скачать ядро") }
+                FilledTonalButton(enabled = !ProxyCtl.coreBusy, onClick = { ProxyCtl.checkCore() }) { Text("Обновления ядра") }
+            }
+            if (p.customCore) {
+                TextButton(onClick = { ProxyCtl.useBundledCore() }) { Text("Вернуть встроенное ядро") }
+            }
+            if (ProxyCtl.coreMsg.isNotBlank()) {
+                Text(
+                    ProxyCtl.coreMsg,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(checked = ProxyCtl.enabled, onCheckedChange = { ProxyCtl.toggle(it) })
                 Spacer(Modifier.width(12.dp))
@@ -1444,17 +1458,40 @@ fun SettingsScreen(vm: AppViewModel) {
                     }
                 }
             }
+            FilledTonalButton(onClick = { ProxyCtl.toggle(!ProxyCtl.enabled) }) {
+                Text(if (ProxyCtl.enabled) "Остановить" else "Запустить")
+            }
             OutlinedTextField(
                 value = subUrl,
                 onValueChange = { subUrl = it },
-                label = { Text("Ссылка подписки") },
+                label = { Text("Ссылка новой подписки") },
                 singleLine = true,
                 shape = fieldShape,
                 modifier = Modifier.fillMaxWidth(),
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilledTonalButton(enabled = !ProxyCtl.busy, onClick = { ProxyCtl.importSubscription(subUrl) }) { Text("Загрузить подписку") }
+                FilledTonalButton(
+                    enabled = !ProxyCtl.busy,
+                    onClick = { ProxyCtl.importSubscription(subUrl); subUrl = "" },
+                ) { Text("Добавить подписку") }
                 FilledTonalButton(enabled = !ProxyCtl.busy, onClick = { ProxyCtl.test() }) { Text("Проверить") }
+            }
+            ProxyCtl.subs.forEach { s ->
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(s.name, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onBackground)
+                        Text(
+                            "узлов: " + ProxyCtl.nodes.count { it.sub == s.id },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.outline,
+                        )
+                    }
+                    TextButton(enabled = !ProxyCtl.busy, onClick = { ProxyCtl.refreshOne(s.id) }) { Text("Обновить") }
+                    TextButton(onClick = { ProxyCtl.deleteSub(s.id) }) { Text("Удалить") }
+                }
+            }
+            if (ProxyCtl.subs.size > 1) {
+                TextButton(enabled = !ProxyCtl.busy, onClick = { ProxyCtl.refreshAll() }) { Text("Обновить все подписки") }
             }
             OutlinedTextField(
                 value = linksText,
@@ -1474,7 +1511,7 @@ fun SettingsScreen(vm: AppViewModel) {
                     Column(Modifier.weight(1f)) {
                         Text(n.name, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onBackground)
                         Text(
-                            n.link.substringBefore("://"),
+                            n.link.substringBefore("://") + (ProxyCtl.subs.firstOrNull { it.id == n.sub }?.let { " · " + it.name } ?: " · вручную"),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.outline,
                         )

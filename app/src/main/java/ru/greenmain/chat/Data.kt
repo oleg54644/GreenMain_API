@@ -136,6 +136,11 @@ class Prefs(private val ctx: Context) {
         get() = sp.getBoolean("proxyEnabled", false)
         set(v) = sp.edit().putBoolean("proxyEnabled", v).apply()
 
+    /** Использовать скачанное ядро вместо встроенного. */
+    var customCore: Boolean
+        get() = sp.getBoolean("customCore", false)
+        set(v) = sp.edit().putBoolean("customCore", v).apply()
+
     var proxyNode: String
         get() = sp.getString("proxyNode", "") ?: ""
         set(v) = sp.edit().putString("proxyNode", v).apply()

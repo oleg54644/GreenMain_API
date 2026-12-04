@@ -22,7 +22,9 @@ import java.net.URLDecoder
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
-data class Node(val id: String, val name: String, val link: String)
+data class Node(val id: String, val name: String, val link: String, val sub: String = "")
+
+data class Sub(val id: String, val name: String, val url: String)
 
 /** Превращает ссылки vless://, vmess://, trojan://, ss://, hysteria2:// в конфиг Xray. */
 object XrayCfg {
@@ -236,17 +238,35 @@ object ProxyCtl {
     var status by mutableStateOf("")
     var busy by mutableStateOf(false)
     var coreInfo by mutableStateOf("")
+    var coreMsg by mutableStateOf("")
+    var coreBusy by mutableStateOf(false)
+    var subs by mutableStateOf<List<Sub>>(emptyList())
+    private var coreVersion = ""
 
     private val file get() = File(app.filesDir, "nodes.json")
+    private val subsFile get() = File(app.filesDir, "subs.json")
+    private val customCore get() = File(app.filesDir, "core/xray")
 
-    fun coreFile(): File = File(app.applicationInfo.nativeLibraryDir, "libxray.so")
+    private fun bundledCore(): File = File(app.applicationInfo.nativeLibraryDir, "libxray.so")
+
+    /** Скачанное ядро (если Android разрешил его запуск) или встроенное в APK. */
+    fun coreFile(): File = if (prefs.customCore && customCore.exists()) customCore else bundledCore()
 
     fun init(a: Application, p: Prefs) {
         app = a
         prefs = p
         nodes = try {
             val arr = JSONArray(file.readText())
-            (0 until arr.length()).map { Node(arr.getJSONObject(it).getString("id"), arr.getJSONObject(it).optString("name"), arr.getJSONObject(it).getString("link")) }
+            (0 until arr.length()).map {
+                val o = arr.getJSONObject(it)
+                Node(o.getString("id"), o.optString("name"), o.getString("link"), o.optString("sub"))
+            }
+        } catch (e: Exception) {
+            emptyList()
+        }
+        subs = try {
+            val arr = JSONArray(subsFile.readText())
+            (0 until arr.length()).map { Sub(arr.getJSONObject(it).getString("id"), arr.getJSONObject(it).optString("name"), arr.getJSONObject(it).getString("url")) }
         } catch (e: Exception) {
             emptyList()
         }
@@ -257,22 +277,123 @@ object ProxyCtl {
         scope.launch { readVersion() }
     }
 
+    /** Запускает `xray version` и возвращает первую строку. Бросает исключение, если файл не запускается. */
+    private fun runVersion(f: File): String {
+        val pr = ProcessBuilder(f.path, "version").redirectErrorStream(true).start()
+        pr.waitFor(5, TimeUnit.SECONDS)
+        return pr.inputStream.bufferedReader().readLine().orEmpty()
+    }
+
     private suspend fun readVersion() = withContext(Dispatchers.IO) {
         if (!coreFile().exists()) return@withContext
         try {
-            val pr = ProcessBuilder(coreFile().path, "version").redirectErrorStream(true).start()
-            pr.waitFor(5, TimeUnit.SECONDS)
-            val first = pr.inputStream.bufferedReader().readLine().orEmpty()
-            coreInfo = if (first.isNotBlank()) "Ядро: $first" else "Ядро найдено"
+            val first = runVersion(coreFile())
+            coreVersion = Regex("Xray\\s+([0-9.]+)").find(first)?.groupValues?.get(1).orEmpty()
+            val src = if (coreFile() == customCore) "скачанное" else "встроенное"
+            coreInfo = if (first.isNotBlank()) "Ядро ($src): $first" else "Ядро найдено"
         } catch (e: Exception) {
             coreInfo = "Ядро найдено, но не запускается: ${e.message}"
         }
     }
 
+    private fun latestCore(): Pair<String, String> {
+        val req = Request.Builder().url("https://api.github.com/repos/XTLS/Xray-core/releases/latest")
+            .header("Accept", "application/vnd.github+json").header("User-Agent", "GreenMain").build()
+        Net.client.newCall(req).execute().use { r ->
+            if (!r.isSuccessful) throw IOException("GitHub ${r.code}")
+            val j = JSONObject(r.body?.string().orEmpty())
+            val assets = j.getJSONArray("assets")
+            var url = ""
+            for (i in 0 until assets.length()) {
+                val a = assets.getJSONObject(i)
+                if (a.getString("name") == "Xray-android-arm64-v8a.zip") url = a.getString("browser_download_url")
+            }
+            return j.getString("tag_name").removePrefix("v") to url
+        }
+    }
+
+    fun checkCore() {
+        if (coreBusy) return
+        coreBusy = true
+        coreMsg = "Проверяю обновления ядра…"
+        scope.launch {
+            coreMsg = try {
+                val (v, _) = withContext(Dispatchers.IO) { latestCore() }
+                if (coreVersion.isNotEmpty() && v == coreVersion) "Установлена последняя версия ядра ($v)"
+                else "Доступна версия ядра $v (у вас ${coreVersion.ifEmpty { "неизвестно" }}). Нажмите «Скачать ядро»"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                "Не удалось проверить: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                coreBusy = false
+            }
+        }
+    }
+
+    /** Скачивает свежее ядро. Android 10+ часто запрещает запуск скачанных файлов; тогда остаётся встроенное. */
+    fun downloadCore() {
+        if (coreBusy) return
+        coreBusy = true
+        coreMsg = "Скачиваю ядро…"
+        scope.launch {
+            coreMsg = try {
+                val msg = withContext(Dispatchers.IO) {
+                    val (v, url) = latestCore()
+                    if (url.isEmpty()) throw IOException("в релизе нет сборки для Android arm64")
+                    val dir = File(app.filesDir, "core").also { it.mkdirs() }
+                    val tmp = File(dir, "xray.new")
+                    Net.client.newCall(Request.Builder().url(url).header("User-Agent", "GreenMain").build()).execute().use { r ->
+                        if (!r.isSuccessful) throw IOException("HTTP ${r.code}")
+                        java.util.zip.ZipInputStream(r.body!!.byteStream()).use { z ->
+                            var found = false
+                            while (true) {
+                                val e = z.nextEntry ?: break
+                                if (e.name == "xray") { tmp.outputStream().use { z.copyTo(it) }; found = true; break }
+                            }
+                            if (!found) throw IOException("в архиве нет файла xray")
+                        }
+                    }
+                    tmp.setExecutable(true, true)
+                    val first = try { runVersion(tmp) } catch (e: Exception) { "" }
+                    if (!first.contains("Xray")) {
+                        tmp.delete()
+                        "Android не разрешает запускать скачанное ядро (версия $v). Оно обновится вместе с приложением: нажмите «Проверить обновления» выше. Встроенное ядро продолжает работать."
+                    } else {
+                        synchronized(lock) { stopProc() }
+                        customCore.delete()
+                        tmp.renameTo(customCore)
+                        prefs.customCore = true
+                        readVersion()
+                        "Ядро $v скачано и используется"
+                    }
+                }
+                msg
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                "Не удалось скачать ядро: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                coreBusy = false
+            }
+        }
+    }
+
+    fun useBundledCore() {
+        synchronized(lock) { stopProc() }
+        prefs.customCore = false
+        customCore.delete()
+        scope.launch { readVersion() }
+        coreMsg = "Используется встроенное ядро"
+    }
+
     private fun save() {
         val arr = JSONArray()
-        nodes.forEach { arr.put(JSONObject().put("id", it.id).put("name", it.name).put("link", it.link)) }
+        nodes.forEach { arr.put(JSONObject().put("id", it.id).put("name", it.name).put("link", it.link).put("sub", it.sub)) }
         file.writeText(arr.toString())
+        val sa = JSONArray()
+        subs.forEach { sa.put(JSONObject().put("id", it.id).put("name", it.name).put("url", it.url)) }
+        subsFile.writeText(sa.toString())
         prefs.proxyNode = selected
     }
 
@@ -373,11 +494,11 @@ object ProxyCtl {
         save()
     }
 
-    private fun addLinks(links: List<String>, replace: Boolean): Int {
-        val ok = links.mapNotNull { l -> try { Node(UUID.randomUUID().toString(), XrayCfg.title(l), l) } catch (e: Exception) { null } }
-        val base = if (replace) emptyList() else nodes
-        val merged = base + ok.filter { n -> base.none { it.link == n.link } }
-        nodes = merged
+    /** Добавляет узлы. Для подписки (sub не пусто) её прежние узлы заменяются. */
+    private fun addLinks(links: List<String>, sub: String): Int {
+        val ok = links.mapNotNull { l -> try { Node(UUID.randomUUID().toString(), XrayCfg.title(l), l, sub) } catch (e: Exception) { null } }
+        val keep = if (sub.isEmpty()) nodes else nodes.filter { it.sub != sub }
+        nodes = keep + ok.filter { n -> keep.none { it.link == n.link && it.sub == sub } }
         if (selected.isEmpty() || nodes.none { it.id == selected }) selected = nodes.firstOrNull()?.id.orEmpty()
         save()
         return ok.size
@@ -386,36 +507,66 @@ object ProxyCtl {
     fun addText(text: String) {
         val links = XrayCfg.links(text)
         status = if (links.isEmpty()) "В тексте нет ссылок vless://, vmess://, trojan://, ss://, hysteria2://"
-        else "Добавлено узлов: ${addLinks(links, false)} из ${links.size}"
+        else "Добавлено узлов: ${addLinks(links, "")} из ${links.size}"
     }
 
-    fun importSubscription(url: String) {
+    private suspend fun loadSub(s: Sub): String {
+        val text = withContext(Dispatchers.IO) {
+            val req = Request.Builder().url(s.url).header("User-Agent", "v2rayN/6.0 GreenMain").build()
+            Net.direct.newCall(req).execute().use { r ->
+                if (!r.isSuccessful) throw IOException("HTTP ${r.code}")
+                r.body?.string().orEmpty()
+            }
+        }
+        val links = XrayCfg.links(text)
+        if (links.isEmpty()) throw IOException("нет поддерживаемых ссылок")
+        return "${addLinks(links, s.id)} из ${links.size}"
+    }
+
+    /** Добавляет подписку (или обновляет, если такая ссылка уже есть) и загружает её узлы. */
+    fun importSubscription(url: String, name: String = "") {
         if (busy) return
         val u = url.trim()
         if (!u.startsWith("http")) { status = "Вставьте ссылку подписки (http/https)"; return }
-        prefs.subUrl = u
+        val existing = subs.firstOrNull { it.url == u }
+        val s = existing ?: Sub(UUID.randomUUID().toString(), name.trim().ifEmpty { hostOf(u).ifEmpty { "Подписка ${subs.size + 1}" } }, u)
+        if (existing == null) { subs = subs + s; save() }
+        refreshSubs(listOf(s))
+    }
+
+    fun refreshAll() = refreshSubs(subs)
+
+    fun refreshOne(id: String) = refreshSubs(subs.filter { it.id == id })
+
+    private fun refreshSubs(list: List<Sub>) {
+        if (busy || list.isEmpty()) return
         busy = true
-        status = "Загружаю подписку…"
+        status = "Загружаю подписки…"
         scope.launch {
-            status = try {
-                val text = withContext(Dispatchers.IO) {
-                    val req = Request.Builder().url(u).header("User-Agent", "v2rayN/6.0 GreenMain").build()
-                    Net.direct.newCall(req).execute().use { r ->
-                        if (!r.isSuccessful) throw IOException("HTTP ${r.code}")
-                        r.body?.string().orEmpty()
-                    }
+            val res = mutableListOf<String>()
+            for (s in list) {
+                res += try {
+                    "${s.name}: ${loadSub(s)}"
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    "${s.name}: ошибка (${e.message ?: e.javaClass.simpleName})"
                 }
-                val links = XrayCfg.links(text)
-                if (links.isEmpty()) "В подписке не найдено поддерживаемых ссылок"
-                else "Подписка загружена: узлов ${addLinks(links, true)} из ${links.size}"
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                "Подписка не загрузилась: ${e.message ?: e.javaClass.simpleName}"
-            } finally {
-                busy = false
             }
+            status = res.joinToString("\n")
+            busy = false
         }
+    }
+
+    fun deleteSub(id: String) {
+        subs = subs.filter { it.id != id }
+        nodes = nodes.filter { it.sub != id }
+        if (nodes.none { it.id == selected }) {
+            selected = nodes.firstOrNull()?.id.orEmpty()
+            synchronized(lock) { stopProc() }
+            if (selected.isEmpty()) toggle(false)
+        }
+        save()
     }
 
     fun test() {
