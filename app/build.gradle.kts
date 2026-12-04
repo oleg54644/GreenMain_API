@@ -12,8 +12,8 @@ android {
         applicationId = "ru.greenmain.chat"
         minSdk = 26
         targetSdk = 34
-        versionCode = 53
-        versionName = "5.3"
+        versionCode = 529
+        versionName = "5.29"
     }
 
     signingConfigs {
