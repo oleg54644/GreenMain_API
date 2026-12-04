@@ -34,6 +34,9 @@ object Tools {
     val EDIT_TOOLS = setOf("write_file", "edit_file", "git_clone")
     val EXEC_TOOLS = setOf("run_command", "git_commit", "git_pr")
     val WRITE_TOOLS = EDIT_TOOLS + EXEC_TOOLS
+
+    fun isExec(name: String) = name in EXEC_TOOLS || name.startsWith("mcp__")
+    fun isWrite(name: String) = name in WRITE_TOOLS || name.startsWith("mcp__")
     private const val MAX_OUT = 12000
 
     fun workspace(ctx: Context): File = File(ctx.filesDir, "workspace").also { it.mkdirs() }
@@ -54,6 +57,11 @@ object Tools {
         )
 
     fun schema(): JSONArray = JSONArray().apply {
+        if (Ext.skills.any { it.enabled }) {
+            put(tool("use_skill", "Получить инструкции навыка по его имени.",
+                JSONObject().put("name", p("string", "Имя навыка")), listOf("name")))
+        }
+        Mcp.schema().forEach { put(it) }
         put(tool("list_files", "Показать файлы и папки в рабочей папке.",
             JSONObject().put("path", p("string", "Путь относительно рабочей папки. По умолчанию «.»")), listOf()))
         put(tool("read_file", "Прочитать текстовый файл с номерами строк. Файлы Word, PowerPoint, Excel и OpenDocument читает как текст.",
@@ -129,8 +137,8 @@ object Tools {
     /** Нужно ли спросить пользователя при данном режиме разрешений. */
     fun needsApproval(name: String, mode: String) = when (mode) {
         "auto" -> false
-        "edits" -> name in EXEC_TOOLS
-        else -> name in WRITE_TOOLS
+        "edits" -> isExec(name)
+        else -> isWrite(name)
     }
 
     /** Загружает CLAUDE.md из рабочей папки (инструкции проекта). */
@@ -149,11 +157,12 @@ object Tools {
         val a = argsOf(raw)
         val v = when (name) {
             "run_command" -> a.optString("command")
+            "use_skill" -> a.optString("name")
             "git_clone" -> a.optString("repo")
             "git_status", "git_commit", "git_pr" -> a.optString("dir")
             "fetch_url" -> a.optString("url")
             "search" -> a.optString("pattern")
-            else -> a.optString("path")
+            else -> if (name.startsWith("mcp__")) a.keys().asSequence().firstOrNull()?.let { a.optString(it) }.orEmpty() else a.optString("path")
         }
         return v.replace('\n', ' ').take(80)
     }
@@ -174,11 +183,12 @@ object Tools {
             "search" -> "Ищет"
             "fetch_url" -> "Открывает"
             "run_command" -> "Выполняет"
+            "use_skill" -> "Открывает навык"
             "git_clone" -> "Клонирует"
             "git_status" -> "Проверяет изменения"
             "git_commit" -> "Коммитит"
             "git_pr" -> "Создаёт pull request"
-            else -> c.name
+            else -> if (c.name.startsWith("mcp__")) "MCP " + c.name.removePrefix("mcp__").replace("__", " · ") else c.name
         }
         val v = mainArg(c.name, c.args)
         return if (v.isEmpty()) verb else "$verb: $v"
@@ -211,11 +221,15 @@ object Tools {
                 "search" -> search(ctx, a.getString("pattern"), a.optString("path", "."))
                 "fetch_url" -> fetchUrl(a.getString("url"))
                 "run_command" -> return@withContext runCommand(ctx, a.getString("command"))
+                "use_skill" -> Ext.skillBody(a.getString("name"))
                 "git_clone" -> GitHub.clone(ctx, workspace(ctx), a.getString("repo"), a.optString("branch"))
                 "git_status" -> GitHub.status(workspace(ctx), a.getString("dir"))
                 "git_commit" -> GitHub.commit(ctx, workspace(ctx), a.getString("dir"), a.getString("message"), a.optString("branch"))
                 "git_pr" -> GitHub.pullRequest(ctx, workspace(ctx), a.getString("dir"), a.getString("title"), a.optString("body"))
-                else -> return@withContext "Неизвестный инструмент: ${c.name}" to true
+                else -> {
+                    if (c.name.startsWith("mcp__")) return@withContext cap(Mcp.call(c.name, a)) to false
+                    return@withContext "Неизвестный инструмент: ${c.name}" to true
+                }
             }
             out to false
         } catch (e: CancellationException) {

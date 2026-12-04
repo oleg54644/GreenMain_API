@@ -1502,6 +1502,14 @@ fun SettingsScreen(vm: AppViewModel) {
                 modifier = Modifier.fillMaxWidth(),
             )
             TextButton(onClick = { ProxyCtl.addText(linksText); linksText = "" }) { Text("+ Добавить ссылки") }
+            if (ProxyCtl.nodes.isNotEmpty()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton(enabled = !ProxyCtl.pinging, onClick = { ProxyCtl.pingAll() }) {
+                        Text(if (ProxyCtl.pinging) "Пингую…" else "Пинг всех")
+                    }
+                    FilledTonalButton(onClick = { ProxyCtl.selectFastest() }) { Text("Самый быстрый") }
+                }
+            }
             ProxyCtl.nodes.forEach { n ->
                 Row(
                     Modifier.fillMaxWidth().clickable { ProxyCtl.select(n.id) },
@@ -1516,9 +1524,28 @@ fun SettingsScreen(vm: AppViewModel) {
                             color = MaterialTheme.colorScheme.outline,
                         )
                     }
+                    ProxyCtl.pings[n.id]?.let { ms ->
+                        Text(
+                            when {
+                                ms >= 0 -> "$ms мс"
+                                ms == -2 -> "UDP"
+                                else -> "нет"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            color = when {
+                                ms in 0..150 -> MaterialTheme.colorScheme.primary
+                                ms < 0 -> MaterialTheme.colorScheme.error
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
                     TextButton(onClick = { ProxyCtl.delete(n.id) }) { Text("Удалить") }
                 }
             }
+
+            SkillsSection()
+            McpSection()
+            ScheduleSection()
 
             Spacer(Modifier.height(4.dp))
             Text(

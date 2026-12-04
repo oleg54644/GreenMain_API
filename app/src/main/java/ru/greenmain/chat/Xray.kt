@@ -6,6 +6,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -199,6 +204,19 @@ object XrayCfg {
 
     fun title(link: String): String = parse(link).name
 
+    /** Адрес сервера узла и признак UDP (Hysteria2 работает по QUIC, обычный TCP-пинг к ней неприменим). */
+    fun endpoint(link: String): Triple<String, Int, Boolean> {
+        val o = parse(link).outbound
+        val s = o.getJSONObject("settings")
+        val udp = o.getString("protocol") == "hysteria"
+        val e = when {
+            s.has("vnext") -> s.getJSONArray("vnext").getJSONObject(0)
+            s.has("servers") -> s.getJSONArray("servers").getJSONObject(0)
+            else -> s
+        }
+        return Triple(e.getString("address"), e.getInt("port"), udp)
+    }
+
     fun config(link: String, port: Int): String {
         val ob = parse(link).outbound.put("tag", "proxy")
         return JSONObject()
@@ -240,6 +258,10 @@ object ProxyCtl {
     var coreInfo by mutableStateOf("")
     var coreMsg by mutableStateOf("")
     var coreBusy by mutableStateOf(false)
+
+    /** Пинг узлов в мс: -1 — нет ответа, -2 — узел на UDP (Hysteria2), пинг недоступен. Нет записи — не измерялся. */
+    var pings by mutableStateOf<Map<String, Int>>(emptyMap())
+    var pinging by mutableStateOf(false)
     var subs by mutableStateOf<List<Sub>>(emptyList())
     private var coreVersion = ""
 
@@ -567,6 +589,64 @@ object ProxyCtl {
             if (selected.isEmpty()) toggle(false)
         }
         save()
+    }
+
+    private fun tcpPing(host: String, port: Int): Int {
+        var best = Int.MAX_VALUE
+        repeat(2) {
+            try {
+                val t0 = System.nanoTime()
+                Socket().use { it.connect(InetSocketAddress(host, port), 3000) }
+                best = minOf(best, ((System.nanoTime() - t0) / 1_000_000).toInt())
+            } catch (e: Exception) {
+            }
+        }
+        return if (best == Int.MAX_VALUE) -1 else best
+    }
+
+    /** Измеряет время соединения с сервером каждого узла (напрямую, мимо прокси). */
+    fun pingAll() {
+        if (pinging || nodes.isEmpty()) return
+        pinging = true
+        status = "Пингую узлы…"
+        val list = nodes
+        scope.launch {
+            val gate = Semaphore(8)
+            val res = try {
+                withContext(Dispatchers.IO) {
+                    coroutineScope {
+                        list.map { n ->
+                            async {
+                                gate.withPermit {
+                                    n.id to try {
+                                        val (h, p, udp) = XrayCfg.endpoint(n.link)
+                                        if (udp) -2 else tcpPing(h, p)
+                                    } catch (e: Exception) {
+                                        -1
+                                    }
+                                }
+                            }
+                        }.awaitAll()
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                emptyList()
+            }
+            pings = res.toMap()
+            val ok = res.count { it.second >= 0 }
+            status = "Пинг готов: отвечают $ok из ${res.size}"
+            pinging = false
+        }
+    }
+
+    /** Выбирает узел с наименьшим пингом. */
+    fun selectFastest() {
+        val best = nodes.filter { (pings[it.id] ?: -1) >= 0 }.minByOrNull { pings[it.id]!! }
+        if (best == null) { status = "Сначала нажмите «Пинг» — нет узлов с ответом"; return }
+        select(best.id)
+        status = "Выбран самый быстрый: ${best.name} (${pings[best.id]} мс)"
     }
 
     fun test() {

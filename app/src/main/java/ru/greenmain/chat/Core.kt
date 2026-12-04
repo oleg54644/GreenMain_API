@@ -252,6 +252,8 @@ object Core {
         app = ctx.applicationContext as Application
         prefs = Prefs(app)
         ProxyCtl.init(app, prefs)
+        Ext.init(app)
+        Scheduler.rescheduleAll(app)
         store = LocalStore(app)
         chats = store.load()
         providerStore = ProviderStore(app)
@@ -450,6 +452,7 @@ object Core {
         if (prefs.mode == "plan") {
             parts += "РЕЖИМ PLAN: изменять файлы, запускать команды и работать с Git нельзя. Изучи задачу инструментами чтения и предложи подробный план."
         }
+        Ext.promptAddon().takeIf { it.isNotEmpty() }?.let { parts += it }
         val notes = Tools.projectNotes(app)
         if (notes.isNotEmpty()) parts += "Инструкции проекта (CLAUDE.md):\n" + notes
         return parts.joinToString("\n\n")
@@ -466,7 +469,7 @@ object Core {
             var step = 0
             var retries = 0
             while (true) {
-                val prov = activeProvider ?: throw ApiException("Добавьте провайдера в настройках")
+                val prov = runOverride ?: activeProvider ?: throw ApiException("Добавьте провайдера в настройках")
                 step++
                 started = System.currentTimeMillis()
                 pc = ""
@@ -574,10 +577,11 @@ object Core {
     private suspend fun runTool(id: String, c: ToolCall): Pair<String, Boolean> {
         live = Live(id, System.currentTimeMillis(), status = Tools.describe(c))
         val mode = prefs.mode
-        if (mode == "plan" && c.name in Tools.WRITE_TOOLS) {
+        if (mode == "plan" && Tools.isWrite(c.name)) {
             return "Режим Plan: изменения запрещены. Опиши план, а пользователь переключит режим для выполнения." to true
         }
         if (Tools.needsApproval(c.name, mode)) {
+            if (unattended) return "Действие требует разрешения, а запуск по расписанию идёт без вопросов: пропущено. Включите «Разрешить действия» в задаче." to true
             if (!askApproval(id, c)) return "Пользователь отклонил это действие." to true
             live = Live(id, System.currentTimeMillis(), status = Tools.describe(c))
         }
@@ -614,7 +618,33 @@ object Core {
         }
     }
 
+    /** Провайдер и режим для запуска по расписанию; сбрасываются в конце запуска. */
+    @Volatile private var runOverride: Provider? = null
+    @Volatile private var unattended = false
+
+    /** Запускает задачу по расписанию: создаёт чат, отправляет промпт выбранной модели и уведомляет о результате. */
+    fun runScheduled(s: Schedule) {
+        scope.launch {
+            var waited = 0
+            while (live != null && waited < 20) {
+                delay(30_000)
+                waited++
+            }
+            if (live != null) return@launch
+            val now = System.currentTimeMillis()
+            val c = Chat(UUID.randomUUID().toString(), "⏰ " + s.name, emptyList(), now, now)
+            commit(chats + c)
+            val um = Message(UUID.randomUUID().toString(), "user", s.prompt, now)
+            update(c.id) { it.copy(messages = listOf(um), updatedAt = now) }
+            unattended = !s.allowActions && prefs.mode != "auto"
+            runOverride = providers.firstOrNull { it.id == s.providerId }?.let { p -> if (s.model.isNotBlank()) p.copy(selected = s.model) else p }
+            requestReply(c.id)
+        }
+    }
+
     private fun endRun() {
+        runOverride = null
+        unattended = false
         live = null
         pending = null
         ChatService.stop(app)
