@@ -31,7 +31,9 @@ fun toolCallsJson(calls: List<ToolCall>): String {
 
 /** Инструменты агента. Все файловые операции ограничены рабочей папкой приложения. */
 object Tools {
-    val WRITE_TOOLS = setOf("write_file", "edit_file", "run_command")
+    val EDIT_TOOLS = setOf("write_file", "edit_file", "git_clone")
+    val EXEC_TOOLS = setOf("run_command", "git_commit", "git_pr")
+    val WRITE_TOOLS = EDIT_TOOLS + EXEC_TOOLS
     private const val MAX_OUT = 12000
 
     fun workspace(ctx: Context): File = File(ctx.filesDir, "workspace").also { it.mkdirs() }
@@ -79,6 +81,25 @@ object Tools {
             JSONObject().put("url", p("string", "Адрес http или https")), listOf("url")))
         put(tool("run_command", "Выполнить команду оболочки Android (sh) в рабочей папке. Лимит 30 секунд.",
             JSONObject().put("command", p("string", "Команда")), listOf("command")))
+        put(tool("git_clone", "Скачать репозиторий GitHub в папку repos/<имя>. Нужен токен GitHub в настройках.",
+            JSONObject()
+                .put("repo", p("string", "владелец/имя"))
+                .put("branch", p("string", "Ветка. По умолчанию основная")),
+            listOf("repo")))
+        put(tool("git_status", "Показать, какие файлы в склонированном репозитории новые, изменены или удалены.",
+            JSONObject().put("dir", p("string", "Папка репозитория, например repos/app")), listOf("dir")))
+        put(tool("git_commit", "Отправить все изменения репозитория на GitHub одним коммитом. Можно создать новую ветку.",
+            JSONObject()
+                .put("dir", p("string", "Папка репозитория"))
+                .put("message", p("string", "Сообщение коммита"))
+                .put("branch", p("string", "Новая ветка (необязательно)")),
+            listOf("dir", "message")))
+        put(tool("git_pr", "Создать pull request из текущей ветки репозитория в основную.",
+            JSONObject()
+                .put("dir", p("string", "Папка репозитория"))
+                .put("title", p("string", "Заголовок"))
+                .put("body", p("string", "Описание")),
+            listOf("dir", "title")))
     }
 
     val PROMPT = """
@@ -90,7 +111,14 @@ object Tools {
 - edit_file(path, old_string, new_string, replace_all) — точечная правка файла
 - search(pattern, path) — поиск по файлам
 - fetch_url(url) — открыть веб-страницу
-- run_command(command) — команда оболочки Android (ограниченный набор: ls, cat, grep, mkdir, cp, mv, rm и другое)
+- run_command(command) — команда оболочки Android (ограниченный набор: ls, cat, grep, mkdir, cp, mv, rm и другое; git, gradle и npm там нет)
+- git_clone(repo, branch) — скачать репозиторий GitHub в repos/<имя>
+- git_status(dir) — что изменено в репозитории
+- git_commit(dir, message, branch) — отправить изменения коммитом (с новой веткой, если указан branch)
+- git_pr(dir, title, body) — создать pull request
+Работа с Git: клонируй, правь файлы, смотри git_status, коммить в новую ветку и создавай pull request. Не коммить в основную ветку без просьбы пользователя.
+Если в рабочей папке есть файл CLAUDE.md, его содержимое — инструкции проекта, следуй им. Запросят «запомни правило для проекта» — запиши его в CLAUDE.md.
+Для сложных задач сначала составь короткий список шагов и отмечай выполненные.
 Файлы, которые прислал пользователь, лежат в папке uploads/ рабочей папки. Пути с пробелами и скобками в run_command обязательно бери в кавычки. Перед правкой файла прочитай его. Работай по шагам, после каждого результата решай, что делать дальше. Когда задача выполнена, коротко скажи, что сделано.
 Если вызов инструментов через API недоступен, вызови инструмент блоком в ответе, по одному за раз, и дождись результата:
 ```tool
@@ -98,7 +126,18 @@ object Tools {
 ```
 """.trim()
 
-    fun needsApproval(name: String) = name in WRITE_TOOLS
+    /** Нужно ли спросить пользователя при данном режиме разрешений. */
+    fun needsApproval(name: String, mode: String) = when (mode) {
+        "auto" -> false
+        "edits" -> name in EXEC_TOOLS
+        else -> name in WRITE_TOOLS
+    }
+
+    /** Загружает CLAUDE.md из рабочей папки (инструкции проекта). */
+    fun projectNotes(ctx: Context): String {
+        val f = File(workspace(ctx), "CLAUDE.md")
+        return if (f.isFile) f.readText().take(8000).trim() else ""
+    }
 
     private fun argsOf(raw: String): JSONObject = try {
         JSONObject(raw.ifBlank { "{}" })
@@ -110,6 +149,8 @@ object Tools {
         val a = argsOf(raw)
         val v = when (name) {
             "run_command" -> a.optString("command")
+            "git_clone" -> a.optString("repo")
+            "git_status", "git_commit", "git_pr" -> a.optString("dir")
             "fetch_url" -> a.optString("url")
             "search" -> a.optString("pattern")
             else -> a.optString("path")
@@ -133,6 +174,10 @@ object Tools {
             "search" -> "Ищет"
             "fetch_url" -> "Открывает"
             "run_command" -> "Выполняет"
+            "git_clone" -> "Клонирует"
+            "git_status" -> "Проверяет изменения"
+            "git_commit" -> "Коммитит"
+            "git_pr" -> "Создаёт pull request"
             else -> c.name
         }
         val v = mainArg(c.name, c.args)
@@ -146,6 +191,8 @@ object Tools {
             "write_file" -> "Файл: ${a.optString("path")}\n\n" + a.optString("content").take(800)
             "edit_file" -> "Файл: ${a.optString("path")}\n\nБыло:\n${a.optString("old_string").take(400)}\n\nСтало:\n${a.optString("new_string").take(400)}"
             "run_command" -> a.optString("command")
+            "git_commit" -> "Репозиторий: ${a.optString("dir")}\nВетка: ${a.optString("branch").ifBlank { "текущая" }}\nСообщение: ${a.optString("message")}"
+            "git_pr" -> "Репозиторий: ${a.optString("dir")}\n${a.optString("title")}\n\n${a.optString("body").take(400)}"
             else -> c.args
         }
     }
@@ -164,6 +211,10 @@ object Tools {
                 "search" -> search(ctx, a.getString("pattern"), a.optString("path", "."))
                 "fetch_url" -> fetchUrl(a.getString("url"))
                 "run_command" -> return@withContext runCommand(ctx, a.getString("command"))
+                "git_clone" -> GitHub.clone(ctx, workspace(ctx), a.getString("repo"), a.optString("branch"))
+                "git_status" -> GitHub.status(workspace(ctx), a.getString("dir"))
+                "git_commit" -> GitHub.commit(ctx, workspace(ctx), a.getString("dir"), a.getString("message"), a.optString("branch"))
+                "git_pr" -> GitHub.pullRequest(ctx, workspace(ctx), a.getString("dir"), a.getString("title"), a.optString("body"))
                 else -> return@withContext "Неизвестный инструмент: ${c.name}" to true
             }
             out to false

@@ -355,7 +355,15 @@ object Core {
     private fun promptFor(agent: Boolean): String {
         val user = prefs.systemPrompt
         if (!agent) return user
-        return if (user.isBlank()) Tools.PROMPT else user + "\n\n" + Tools.PROMPT
+        val parts = mutableListOf<String>()
+        if (user.isNotBlank()) parts += user
+        parts += Tools.PROMPT
+        if (prefs.mode == "plan") {
+            parts += "РЕЖИМ PLAN: изменять файлы, запускать команды и работать с Git нельзя. Изучи задачу инструментами чтения и предложи подробный план."
+        }
+        val notes = Tools.projectNotes(app)
+        if (notes.isNotEmpty()) parts += "Инструкции проекта (CLAUDE.md):\n" + notes
+        return parts.joinToString("\n\n")
     }
 
     /** Цикл агента: запрос к модели → вызовы инструментов → снова запрос, пока модель не ответит текстом. */
@@ -476,7 +484,11 @@ object Core {
 
     private suspend fun runTool(id: String, c: ToolCall): Pair<String, Boolean> {
         live = Live(id, System.currentTimeMillis(), status = Tools.describe(c))
-        if (Tools.needsApproval(c.name) && !prefs.autoApprove) {
+        val mode = prefs.mode
+        if (mode == "plan" && c.name in Tools.WRITE_TOOLS) {
+            return "Режим Plan: изменения запрещены. Опиши план, а пользователь переключит режим для выполнения." to true
+        }
+        if (Tools.needsApproval(c.name, mode)) {
             if (!askApproval(id, c)) return "Пользователь отклонил это действие." to true
             live = Live(id, System.currentTimeMillis(), status = Tools.describe(c))
         }
@@ -585,10 +597,11 @@ object Core {
         Notify.done(app, id, title, TextTools.strip(text).ifBlank { "Ответ готов" })
     }
 
-    fun saveSettings(systemPrompt: String, agent: Boolean, autoApprove: Boolean) {
+    fun saveSettings(systemPrompt: String, agent: Boolean, mode: String, githubToken: String) {
         prefs.systemPrompt = systemPrompt
         prefs.agent = agent
-        prefs.autoApprove = autoApprove
+        prefs.mode = mode
+        prefs.githubToken = githubToken
         prefs.toolMode = ""
         showSettings = false
     }

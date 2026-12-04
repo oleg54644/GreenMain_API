@@ -74,6 +74,7 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -1280,7 +1281,8 @@ fun SettingsScreen(vm: AppViewModel) {
     val p = vm.prefs
     var systemPrompt by rememberSaveable { mutableStateOf(p.systemPrompt) }
     var agent by rememberSaveable { mutableStateOf(p.agent) }
-    var autoApprove by rememberSaveable { mutableStateOf(p.autoApprove) }
+    var mode by rememberSaveable { mutableStateOf(p.mode) }
+    var ghToken by rememberSaveable { mutableStateOf(p.githubToken) }
     val fieldShape = RoundedCornerShape(14.dp)
 
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
@@ -1388,22 +1390,43 @@ fun SettingsScreen(vm: AppViewModel) {
                     )
                 }
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Switch(checked = autoApprove, onCheckedChange = { autoApprove = it }, enabled = agent)
-                Spacer(Modifier.width(12.dp))
-                Column {
-                    Text("Не спрашивать разрешение", color = MaterialTheme.colorScheme.onBackground)
-                    Text(
-                        "Иначе приложение спрашивает перед записью файлов и запуском команд.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+            Text("Режим разрешений", color = MaterialTheme.colorScheme.onBackground)
+            listOf(
+                Triple("manual", "Спрашивать", "Окно подтверждения перед правкой файлов, командами и Git."),
+                Triple("edits", "Принимать правки", "Файлы правятся сами, команды и Git спрашивают."),
+                Triple("plan", "План", "Только чтение: модель изучает задачу и предлагает план."),
+                Triple("auto", "Без вопросов", "Всё выполняется сразу."),
+            ).forEach { (key, title, hint) ->
+                Row(
+                    Modifier.fillMaxWidth().clickable(enabled = agent) { mode = key },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(selected = mode == key, onClick = { mode = key }, enabled = agent)
+                    Spacer(Modifier.width(8.dp))
+                    Column {
+                        Text(title, color = MaterialTheme.colorScheme.onBackground)
+                        Text(
+                            hint,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
+            OutlinedTextField(
+                value = ghToken,
+                onValueChange = { ghToken = it },
+                label = { Text("Токен GitHub (для git_clone, git_commit, git_pr)") },
+                singleLine = true,
+                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                shape = fieldShape,
+                modifier = Modifier.fillMaxWidth(),
+                enabled = agent,
+            )
         }
 
         Button(
-            onClick = { vm.saveSettings(systemPrompt, agent, autoApprove) },
+            onClick = { vm.saveSettings(systemPrompt, agent, mode, ghToken) },
             shape = RoundedCornerShape(26.dp),
             modifier = Modifier
                 .fillMaxWidth()

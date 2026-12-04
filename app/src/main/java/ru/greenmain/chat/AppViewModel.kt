@@ -39,6 +39,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun retry() = Core.retry()
     fun stop() = Core.stop()
     fun answerPending(ok: Boolean) = Core.answerPending(ok)
-    fun saveSettings(systemPrompt: String, agent: Boolean, autoApprove: Boolean) =
-        Core.saveSettings(systemPrompt, agent, autoApprove)
+    fun saveSettings(systemPrompt: String, agent: Boolean, mode: String, githubToken: String) =
+        Core.saveSettings(systemPrompt, agent, mode, githubToken)
 }

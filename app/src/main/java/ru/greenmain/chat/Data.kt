@@ -118,10 +118,20 @@ class Prefs(ctx: Context) {
         get() = sp.getBoolean("agent", true)
         set(v) = sp.edit().putBoolean("agent", v).apply()
 
-    /** Не спрашивать разрешение на запись файлов и команды. */
+    /** Устаревшее: «не спрашивать». Используется только для переноса в [mode]. */
     var autoApprove: Boolean
         get() = sp.getBoolean("autoApprove", false)
         set(v) = sp.edit().putBoolean("autoApprove", v).apply()
+
+    /** Режим разрешений: manual — спрашивать всё, edits — правки файлов без вопросов, plan — только чтение, auto — без вопросов. */
+    var mode: String
+        get() = sp.getString("mode", null) ?: if (autoApprove) "auto" else "manual"
+        set(v) = sp.edit().putString("mode", v).apply()
+
+    /** Токен GitHub для инструментов git_*. */
+    var githubToken: String
+        get() = sp.getString("githubToken", "") ?: ""
+        set(v) = sp.edit().putString("githubToken", v.trim()).apply()
 
     /** Идентификатор выбранного провайдера. */
     var activeProvider: String
