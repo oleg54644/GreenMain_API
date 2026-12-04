@@ -12,8 +12,9 @@ android {
         applicationId = "ru.greenmain.chat"
         minSdk = 26
         targetSdk = 34
-        versionCode = 53
-        versionName = "5.3"
+        versionCode = 54
+        ndk { abiFilters += "arm64-v8a" }
+        versionName = "5.4"
     }
 
     signingConfigs {
@@ -38,6 +39,10 @@ android {
     }
     kotlinOptions {
         jvmTarget = "17"
+    }
+    packaging {
+        // Ядро Xray лежит как libxray.so и запускается из каталога нативных библиотек.
+        jniLibs { useLegacyPackaging = true }
     }
     buildFeatures {
         compose = true

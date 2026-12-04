@@ -132,6 +132,18 @@ class Prefs(private val ctx: Context) {
     val repo: String get() = ctx.getString(R.string.github_repo)
     val configPath: String get() = ctx.getString(R.string.config_path)
 
+    var proxyEnabled: Boolean
+        get() = sp.getBoolean("proxyEnabled", false)
+        set(v) = sp.edit().putBoolean("proxyEnabled", v).apply()
+
+    var proxyNode: String
+        get() = sp.getString("proxyNode", "") ?: ""
+        set(v) = sp.edit().putString("proxyNode", v).apply()
+
+    var subUrl: String
+        get() = sp.getString("subUrl", "") ?: ""
+        set(v) = sp.edit().putString("subUrl", v.trim()).apply()
+
     /** Токен GitHub для инструментов git_*. */
     var githubToken: String
         get() = sp.getString("githubToken", "") ?: ""

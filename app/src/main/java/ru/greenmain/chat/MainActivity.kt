@@ -1306,6 +1306,8 @@ fun SettingsScreen(vm: AppViewModel) {
     var agent by rememberSaveable { mutableStateOf(p.agent) }
     var mode by rememberSaveable { mutableStateOf(p.mode) }
     var ghToken by rememberSaveable { mutableStateOf(p.githubToken) }
+    var subUrl by rememberSaveable { mutableStateOf(p.subUrl) }
+    var linksText by rememberSaveable { mutableStateOf("") }
     val fieldShape = RoundedCornerShape(14.dp)
 
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
@@ -1419,6 +1421,70 @@ fun SettingsScreen(vm: AppViewModel) {
 
             Spacer(Modifier.height(4.dp))
             Text(
+                "Прокси (Xray)",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            Text(
+                ProxyCtl.coreInfo.ifBlank { "Ядро Xray встроено в приложение. Весь трафик к провайдерам, GitHub и сайтам идёт через выбранный узел." },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(checked = ProxyCtl.enabled, onCheckedChange = { ProxyCtl.setEnabled(it) })
+                Spacer(Modifier.width(12.dp))
+                Column {
+                    Text("Использовать прокси", color = MaterialTheme.colorScheme.onBackground)
+                    if (ProxyCtl.status.isNotBlank()) {
+                        Text(
+                            ProxyCtl.status,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+            OutlinedTextField(
+                value = subUrl,
+                onValueChange = { subUrl = it },
+                label = { Text("Ссылка подписки") },
+                singleLine = true,
+                shape = fieldShape,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(enabled = !ProxyCtl.busy, onClick = { ProxyCtl.importSubscription(subUrl) }) { Text("Загрузить подписку") }
+                FilledTonalButton(enabled = !ProxyCtl.busy, onClick = { ProxyCtl.test() }) { Text("Проверить") }
+            }
+            OutlinedTextField(
+                value = linksText,
+                onValueChange = { linksText = it },
+                label = { Text("Или вставьте ссылки vless:// vmess:// trojan:// ss:// hysteria2://") },
+                minLines = 2,
+                shape = fieldShape,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            TextButton(onClick = { ProxyCtl.addText(linksText); linksText = "" }) { Text("+ Добавить ссылки") }
+            ProxyCtl.nodes.forEach { n ->
+                Row(
+                    Modifier.fillMaxWidth().clickable { ProxyCtl.select(n.id) },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(selected = ProxyCtl.selected == n.id, onClick = { ProxyCtl.select(n.id) })
+                    Column(Modifier.weight(1f)) {
+                        Text(n.name, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onBackground)
+                        Text(
+                            n.link.substringBefore("://"),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.outline,
+                        )
+                    }
+                    TextButton(onClick = { ProxyCtl.delete(n.id) }) { Text("Удалить") }
+                }
+            }
+
+            Spacer(Modifier.height(4.dp))
+            Text(
                 "Ответы модели",
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onBackground,
@@ -1486,7 +1552,7 @@ fun SettingsScreen(vm: AppViewModel) {
         }
 
         Button(
-            onClick = { vm.saveSettings(systemPrompt, agent, mode, ghToken) },
+            onClick = { p.subUrl = subUrl; vm.saveSettings(systemPrompt, agent, mode, ghToken) },
             shape = RoundedCornerShape(26.dp),
             modifier = Modifier
                 .fillMaxWidth()

@@ -251,6 +251,7 @@ object Core {
         inited = true
         app = ctx.applicationContext as Application
         prefs = Prefs(app)
+        ProxyCtl.init(app, prefs)
         store = LocalStore(app)
         chats = store.load()
         providerStore = ProviderStore(app)

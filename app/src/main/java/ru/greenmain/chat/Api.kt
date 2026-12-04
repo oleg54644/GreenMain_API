@@ -19,12 +19,30 @@ import java.util.concurrent.TimeUnit
 class ApiException(message: String, val code: Int = 0) : Exception(message)
 
 object Net {
-    val client: OkHttpClient = OkHttpClient.Builder()
+    private val base: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(300, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
         .build()
+
+    /** Клиент без прокси: для загрузки подписки. */
+    val direct: OkHttpClient get() = base
+
+    /** Основной клиент. Если включён прокси, трафик идёт через локальный SOCKS ядра Xray. */
+    @Volatile
+    var client: OkHttpClient = base
+
     val JSON = "application/json; charset=utf-8".toMediaType()
+
+    fun setProxy(port: Int) {
+        client = if (port <= 0) base else base.newBuilder()
+            .proxy(java.net.Proxy(java.net.Proxy.Type.SOCKS, java.net.InetSocketAddress("127.0.0.1", port)))
+            .addInterceptor { chain ->
+                ProxyCtl.ensureRunning()
+                chain.proceed(chain.request())
+            }
+            .build()
+    }
 }
 
 data class ModelResult(
