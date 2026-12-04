@@ -1431,7 +1431,7 @@ fun SettingsScreen(vm: AppViewModel) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Switch(checked = ProxyCtl.enabled, onCheckedChange = { ProxyCtl.setEnabled(it) })
+                Switch(checked = ProxyCtl.enabled, onCheckedChange = { ProxyCtl.toggle(it) })
                 Spacer(Modifier.width(12.dp))
                 Column {
                     Text("Использовать прокси", color = MaterialTheme.colorScheme.onBackground)

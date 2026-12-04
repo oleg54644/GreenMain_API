@@ -330,7 +330,7 @@ object ProxyCtl {
         synchronized(lock) { if (!alive() || !portOpen()) start() }
     }
 
-    fun setEnabled(on: Boolean) {
+    fun toggle(on: Boolean) {
         if (on) {
             if (!coreFile().exists()) { status = "Ядро Xray отсутствует в этой сборке"; return }
             if (selected.isEmpty()) { status = "Сначала добавьте подписку или ссылку"; return }
@@ -368,7 +368,7 @@ object ProxyCtl {
         if (selected == id) {
             selected = nodes.firstOrNull()?.id.orEmpty()
             synchronized(lock) { stopProc() }
-            if (selected.isEmpty()) setEnabled(false)
+            if (selected.isEmpty()) toggle(false)
         }
         save()
     }
