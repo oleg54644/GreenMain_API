@@ -211,9 +211,7 @@ object Core {
     }
 
     /** Загружает провайдеров (ссылка и ключ) из файла в репозитории и добавляет их на телефон. */
-    fun syncProviders(repo: String, path: String) {
-        prefs.repo = repo
-        prefs.configPath = path
+    fun syncProviders() {
         scope.launch {
             try {
                 val list = withContext(Dispatchers.IO) { Updater.fetchConfig(prefs.repo, prefs.configPath, prefs.githubToken) }

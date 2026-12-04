@@ -1306,8 +1306,6 @@ fun SettingsScreen(vm: AppViewModel) {
     var agent by rememberSaveable { mutableStateOf(p.agent) }
     var mode by rememberSaveable { mutableStateOf(p.mode) }
     var ghToken by rememberSaveable { mutableStateOf(p.githubToken) }
-    var repo by rememberSaveable { mutableStateOf(p.repo) }
-    var cfgPath by rememberSaveable { mutableStateOf(p.configPath) }
     val fieldShape = RoundedCornerShape(14.dp)
 
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
@@ -1394,17 +1392,19 @@ fun SettingsScreen(vm: AppViewModel) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             OutlinedTextField(
-                value = repo,
-                onValueChange = { repo = it },
-                label = { Text("Репозиторий (владелец/имя)") },
+                value = p.repo,
+                onValueChange = {},
+                readOnly = true,
+                label = { Text("Репозиторий (меняется в файле config.xml)") },
                 singleLine = true,
                 shape = fieldShape,
                 modifier = Modifier.fillMaxWidth(),
             )
             OutlinedTextField(
-                value = cfgPath,
-                onValueChange = { cfgPath = it },
-                label = { Text("Файл настроек провайдеров в репозитории") },
+                value = p.configPath,
+                onValueChange = {},
+                readOnly = true,
+                label = { Text("Файл настроек провайдеров (меняется в config.xml)") },
                 singleLine = true,
                 shape = fieldShape,
                 modifier = Modifier.fillMaxWidth(),
@@ -1412,9 +1412,9 @@ fun SettingsScreen(vm: AppViewModel) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilledTonalButton(
                     enabled = !Core.updateChecking,
-                    onClick = { p.repo = repo; Core.checkUpdate(true) },
+                    onClick = { Core.checkUpdate(true) },
                 ) { Text(if (Core.updateChecking) "Проверяю…" else "Проверить обновления") }
-                FilledTonalButton(onClick = { Core.syncProviders(repo, cfgPath) }) { Text("Загрузить провайдеров") }
+                FilledTonalButton(onClick = { Core.syncProviders() }) { Text("Загрузить провайдеров") }
             }
 
             Spacer(Modifier.height(4.dp))

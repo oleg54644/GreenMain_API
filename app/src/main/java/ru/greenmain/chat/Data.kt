@@ -91,7 +91,7 @@ fun parseChats(text: String): List<Chat> {
 }
 
 /** Настройки приложения (хранятся на телефоне). */
-class Prefs(ctx: Context) {
+class Prefs(private val ctx: Context) {
     private val sp = ctx.getSharedPreferences("greenmain", Context.MODE_PRIVATE)
 
     /** Ссылка на ваш сервис с моделью. */
@@ -128,15 +128,9 @@ class Prefs(ctx: Context) {
         get() = sp.getString("mode", null) ?: if (autoApprove) "auto" else "manual"
         set(v) = sp.edit().putString("mode", v).apply()
 
-    /** Репозиторий с релизами и настройками: владелец/имя. */
-    var repo: String
-        get() = sp.getString("repo", "oleg54644/GreenMain_API") ?: "oleg54644/GreenMain_API"
-        set(v) = sp.edit().putString("repo", v.trim()).apply()
-
-    /** Путь к файлу настроек провайдеров в репозитории. */
-    var configPath: String
-        get() = sp.getString("configPath", "greenmain-config.json") ?: "greenmain-config.json"
-        set(v) = sp.edit().putString("configPath", v.trim()).apply()
+    /** Репозиторий и файл настроек задаются в res/values/config.xml и в приложении не меняются. */
+    val repo: String get() = ctx.getString(R.string.github_repo)
+    val configPath: String get() = ctx.getString(R.string.config_path)
 
     /** Токен GitHub для инструментов git_*. */
     var githubToken: String
