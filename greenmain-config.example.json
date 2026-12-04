@@ -1,0 +1,5 @@
+{
+  "providers": [
+    { "name": "Моя модель", "url": "https://example.trycloudflare.com/v1", "apiKey": "ключ" }
+  ]
+}

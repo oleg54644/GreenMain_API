@@ -10,6 +10,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import androidx.compose.runtime.mutableIntStateOf
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -155,6 +157,93 @@ object Core {
     var showSettings by mutableStateOf(false)
     var message by mutableStateOf<String?>(null)
 
+    /** Найденное обновление (null — нет), прогресс загрузки 0..100 (-1 — не качаем), идёт ли проверка. */
+    var update by mutableStateOf<UpdateInfo?>(null)
+    var updateProgress by mutableIntStateOf(-1)
+    var updateChecking by mutableStateOf(false)
+    private var dismissedCode = 0L
+
+    fun checkUpdate(manual: Boolean) {
+        if (updateChecking || updateProgress >= 0) return
+        updateChecking = true
+        scope.launch {
+            try {
+                val info = withContext(Dispatchers.IO) { Updater.check(app, prefs.repo, prefs.githubToken) }
+                if (info == null) {
+                    if (manual) message = "Установлена последняя версия (${Updater.currentName(app)})"
+                } else if (manual || info.code != dismissedCode) {
+                    update = info
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (manual) message = "Не удалось проверить обновления: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                updateChecking = false
+            }
+        }
+    }
+
+    fun dismissUpdate() {
+        dismissedCode = update?.code ?: 0L
+        update = null
+    }
+
+    fun startUpdate() {
+        val info = update ?: return
+        if (updateProgress >= 0) return
+        updateProgress = 0
+        scope.launch {
+            try {
+                val apk = withContext(Dispatchers.IO) {
+                    Updater.download(app, info, prefs.githubToken) { updateProgress = it }
+                }
+                if (Updater.install(app, apk)) update = null
+                else message = "Разрешите установку из GreenMain и нажмите «Обновить» ещё раз"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message = "Обновление не удалось: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                updateProgress = -1
+            }
+        }
+    }
+
+    /** Загружает провайдеров (ссылка и ключ) из файла в репозитории и добавляет их на телефон. */
+    fun syncProviders(repo: String, path: String) {
+        prefs.repo = repo
+        prefs.configPath = path
+        scope.launch {
+            try {
+                val list = withContext(Dispatchers.IO) { Updater.fetchConfig(prefs.repo, prefs.configPath, prefs.githubToken) }
+                var added = 0
+                val touched = mutableListOf<String>()
+                var cur = providers
+                for ((name, url, key) in list) {
+                    val old = cur.firstOrNull { it.url == url }
+                    if (old == null) {
+                        val p = Provider(UUID.randomUUID().toString(), name.ifBlank { hostOf(url).ifEmpty { "Провайдер" } }, url, key, emptyList(), "")
+                        cur = cur + p
+                        touched += p.id
+                        added++
+                    } else {
+                        cur = cur.map { if (it.id == old.id) it.copy(apiKey = key, name = name.ifBlank { it.name }) else it }
+                        touched += old.id
+                    }
+                }
+                commitProviders(cur)
+                if (activeId.isEmpty()) cur.firstOrNull()?.let { activeId = it.id; prefs.activeProvider = it.id }
+                touched.forEach { refreshModels(it) }
+                message = "Из GitHub: провайдеров ${list.size}, новых $added"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message = "Не удалось загрузить настройки: ${e.message ?: e.javaClass.simpleName}"
+            }
+        }
+    }
+
     /** Открыт ли экран приложения прямо сейчас. */
     @Volatile
     var appVisible = false
@@ -184,6 +273,7 @@ object Core {
             prefs.activeProvider = p.id
             refreshModels(p.id)
         }
+        checkUpdate(false)
     }
 
     private fun commitProviders(list: List<Provider>) {

@@ -3,7 +3,6 @@ name: Build GreenMain APK
 on:
   push:
     branches: [main, master]
-    tags: ['v*']
   workflow_dispatch:
 
 permissions:
@@ -35,8 +34,11 @@ jobs:
           name: GreenMain-apk
           path: GreenMain.apk
 
-      - name: Attach APK to release (only for v* tags)
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: GreenMain.apk
+      - name: Publish release (app reads it for updates)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          NAME=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
+          CODE=$(grep -oP 'versionCode = \K[0-9]+' app/build.gradle.kts)
+          gh release delete "v$NAME" --cleanup-tag --yes || true
+          gh release create "v$NAME" GreenMain.apk --title "GreenMain $NAME" --notes "versionCode: $CODE" --target "$GITHUB_SHA"

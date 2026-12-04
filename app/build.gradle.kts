@@ -12,8 +12,18 @@ android {
         applicationId = "ru.greenmain.chat"
         minSdk = 26
         targetSdk = 34
-        versionCode = 52
-        versionName = "5.2"
+        versionCode = 53
+        versionName = "5.3"
+    }
+
+    signingConfigs {
+        // Постоянный ключ: без него каждая сборка в GitHub подписывается новым и обновление поверх не ставится.
+        getByName("debug") {
+            storeFile = file("greenmain.keystore")
+            storePassword = "greenmain"
+            keyAlias = "greenmain"
+            keyPassword = "greenmain"
+        }
     }
 
     buildTypes {

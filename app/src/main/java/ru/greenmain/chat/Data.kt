@@ -128,6 +128,16 @@ class Prefs(ctx: Context) {
         get() = sp.getString("mode", null) ?: if (autoApprove) "auto" else "manual"
         set(v) = sp.edit().putString("mode", v).apply()
 
+    /** Репозиторий с релизами и настройками: владелец/имя. */
+    var repo: String
+        get() = sp.getString("repo", "oleg54644/GreenMain_API") ?: "oleg54644/GreenMain_API"
+        set(v) = sp.edit().putString("repo", v.trim()).apply()
+
+    /** Путь к файлу настроек провайдеров в репозитории. */
+    var configPath: String
+        get() = sp.getString("configPath", "greenmain-config.json") ?: "greenmain-config.json"
+        set(v) = sp.edit().putString("configPath", v.trim()).apply()
+
     /** Токен GitHub для инструментов git_*. */
     var githubToken: String
         get() = sp.getString("githubToken", "") ?: ""

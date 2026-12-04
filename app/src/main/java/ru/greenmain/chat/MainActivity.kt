@@ -31,6 +31,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -247,6 +248,28 @@ fun GreenMainApp(vm: AppViewModel) {
                 },
                 confirmButton = { TextButton(onClick = { vm.answerPending(true) }) { Text("Разрешить") } },
                 dismissButton = { TextButton(onClick = { vm.answerPending(false) }) { Text("Отклонить") } },
+            )
+        }
+        Core.update?.let { u ->
+            val busy = Core.updateProgress >= 0
+            AlertDialog(
+                onDismissRequest = { if (!busy) Core.dismissUpdate() },
+                title = { Text("Доступна версия ${u.name}") },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        Text("Скачать и установить обновление?")
+                        if (busy) {
+                            Spacer(Modifier.height(12.dp))
+                            androidx.compose.material3.LinearProgressIndicator(
+                                progress = { Core.updateProgress / 100f },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Text("Загрузка: ${Core.updateProgress}%", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                },
+                confirmButton = { TextButton(enabled = !busy, onClick = { Core.startUpdate() }) { Text("Обновить") } },
+                dismissButton = { TextButton(enabled = !busy, onClick = { Core.dismissUpdate() }) { Text("Позже") } },
             )
         }
         SnackbarHost(
@@ -1283,6 +1306,8 @@ fun SettingsScreen(vm: AppViewModel) {
     var agent by rememberSaveable { mutableStateOf(p.agent) }
     var mode by rememberSaveable { mutableStateOf(p.mode) }
     var ghToken by rememberSaveable { mutableStateOf(p.githubToken) }
+    var repo by rememberSaveable { mutableStateOf(p.repo) }
+    var cfgPath by rememberSaveable { mutableStateOf(p.configPath) }
     val fieldShape = RoundedCornerShape(14.dp)
 
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
@@ -1356,6 +1381,41 @@ fun SettingsScreen(vm: AppViewModel) {
                 }
             }
             TextButton(onClick = { Core.editingProvider = "new" }) { Text("+ Добавить провайдера") }
+
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Обновления и синхронизация (GitHub)",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            Text(
+                "Версия ${Updater.currentName(LocalContext.current)}. Приложение само проверяет релизы репозитория при запуске.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedTextField(
+                value = repo,
+                onValueChange = { repo = it },
+                label = { Text("Репозиторий (владелец/имя)") },
+                singleLine = true,
+                shape = fieldShape,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = cfgPath,
+                onValueChange = { cfgPath = it },
+                label = { Text("Файл настроек провайдеров в репозитории") },
+                singleLine = true,
+                shape = fieldShape,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(
+                    enabled = !Core.updateChecking,
+                    onClick = { p.repo = repo; Core.checkUpdate(true) },
+                ) { Text(if (Core.updateChecking) "Проверяю…" else "Проверить обновления") }
+                FilledTonalButton(onClick = { Core.syncProviders(repo, cfgPath) }) { Text("Загрузить провайдеров") }
+            }
 
             Spacer(Modifier.height(4.dp))
             Text(
