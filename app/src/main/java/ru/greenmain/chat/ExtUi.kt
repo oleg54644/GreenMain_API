@@ -213,14 +213,17 @@ fun ScheduleSection() {
                     FilledTonalButton(onClick = {
                         TimePickerDialog(ctx, { _, h, m -> hour = h; minute = m }, hour, minute, true).show()
                     }) { Text("Время: %02d:%02d".format(hour, minute)) }
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        listOf("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс").forEachIndexed { i, n ->
-                            val bit = 1 shl i
-                            FilterChip(
-                                selected = days and bit != 0,
-                                onClick = { days = days xor bit },
-                                label = { Text(n, maxLines = 1) },
-                            )
+                    val dayNames = listOf("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
+                    listOf(0..3, 4..6).forEach { range ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            for (i in range) {
+                                val bit = 1 shl i
+                                FilterChip(
+                                    selected = days and bit != 0,
+                                    onClick = { days = days xor bit },
+                                    label = { Text(dayNames[i], maxLines = 1) },
+                                )
+                            }
                         }
                     }
                     Picker("Провайдер", provOptions, prov) { prov = it; model = "" }
