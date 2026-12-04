@@ -1,0 +1,14 @@
+{
+  "providers": [
+    {
+      "name": "GrinMain",
+      "url": "https://indexes-trademark-beginning-himself.trycloudflare.com/v1",
+      "apiKey": "sk-unsloth-f174d21bc790eaa7db89a566185a680e"
+    },
+    {
+      "name": "Запасной сервис",
+      "url": "https://api.mulerouter.ai/vendors/openai/v1",
+      "apiKey": "sk-mr-5a2f950986f281deaa40e390f476d79f4fb52340540451ef7b36a83f3a7c59e3"
+    }
+  ]
+}
