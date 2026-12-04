@@ -50,6 +50,10 @@ data class Schedule(
     val model: String = "",
     val allowActions: Boolean = false,
     val enabled: Boolean = true,
+    /** Когда задача создана или менялось время/дни/включение: более ранние запуски не догоняем. */
+    val createdAt: Long = 0,
+    /** Время последнего запланированного запуска, который уже выполнен. */
+    val lastRun: Long = 0,
 )
 
 /** Навыки, MCP-серверы и задачи по расписанию: хранение и состояние для экрана настроек. */
@@ -82,7 +86,7 @@ object Ext {
             Schedule(
                 o.getString("id"), o.optString("name"), o.optString("prompt"), o.optInt("hour", 6), o.optInt("minute", 0),
                 o.optInt("days", 127), o.optString("providerId"), o.optString("model"), o.optBoolean("allowActions", false),
-                o.optBoolean("enabled", true),
+                o.optBoolean("enabled", true), o.optLong("createdAt", 0), o.optLong("lastRun", 0),
             )
         }
         Mcp.rebuild()
@@ -119,6 +123,7 @@ object Ext {
                 JSONObject().put("id", it.id).put("name", it.name).put("prompt", it.prompt).put("hour", it.hour).put("minute", it.minute)
                     .put("days", it.days).put("providerId", it.providerId).put("model", it.model)
                     .put("allowActions", it.allowActions).put("enabled", it.enabled)
+                    .put("createdAt", it.createdAt).put("lastRun", it.lastRun)
             )
         }
         f("schedules.json").writeText(a.toString())
@@ -248,9 +253,28 @@ object Ext {
     /* ---- расписание ---- */
 
     fun saveSchedule(s: Schedule) {
-        val item = if (s.id.isEmpty()) s.copy(id = UUID.randomUUID().toString()) else s
+        val old = schedules.firstOrNull { it.id == s.id }
+        val now = System.currentTimeMillis()
+        val changed = old == null || old.hour != s.hour || old.minute != s.minute || old.days != s.days || old.enabled != s.enabled
+        val base = if (s.id.isEmpty()) s.copy(id = UUID.randomUUID().toString()) else s
+        val item = if (changed) base.copy(createdAt = now) else base
         schedules = if (schedules.any { it.id == item.id }) schedules.map { if (it.id == item.id) item else it } else schedules + item
         saveSchedules()
+    }
+
+    /** Отмечает, что запланированный запуск в момент at выполнен (чтобы не запускать повторно). */
+    fun markRan(id: String, at: Long) {
+        schedules = schedules.map { if (it.id == id) it.copy(lastRun = at) else it }
+        val a = JSONArray()
+        schedules.forEach {
+            a.put(
+                JSONObject().put("id", it.id).put("name", it.name).put("prompt", it.prompt).put("hour", it.hour).put("minute", it.minute)
+                    .put("days", it.days).put("providerId", it.providerId).put("model", it.model)
+                    .put("allowActions", it.allowActions).put("enabled", it.enabled)
+                    .put("createdAt", it.createdAt).put("lastRun", it.lastRun)
+            )
+        }
+        f("schedules.json").writeText(a.toString())
     }
 
     fun deleteSchedule(id: String) {
@@ -427,10 +451,36 @@ object Scheduler {
         return null
     }
 
-    private fun pending(ctx: Context, s: Schedule): PendingIntent =
+    /** Последнее запланированное время запуска, которое уже наступило. */
+    fun prev(s: Schedule, now: Calendar = Calendar.getInstance()): Long? {
+        for (add in 0..7) {
+            val c = (now.clone() as Calendar).apply {
+                add(Calendar.DAY_OF_YEAR, -add)
+                set(Calendar.HOUR_OF_DAY, s.hour); set(Calendar.MINUTE, s.minute); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+            }
+            val bit = 1 shl ((c.get(Calendar.DAY_OF_WEEK) + 5) % 7)
+            if (c.timeInMillis <= now.timeInMillis && s.days and bit != 0) return c.timeInMillis
+        }
+        return null
+    }
+
+    /** Запускает задачи, время которых уже наступило, а запуска не было (будильник не сработал или телефон был выключен). */
+    fun checkMissed() {
+        val now = System.currentTimeMillis()
+        for (s in Ext.schedules) {
+            if (!s.enabled) continue
+            val p = prev(s) ?: continue
+            if (p > s.lastRun && p > s.createdAt && now - p < 12 * 3600_000L) {
+                Ext.markRan(s.id, p)
+                Core.runScheduled(s)
+            }
+        }
+    }
+
+    private fun pending(ctx: Context, s: Schedule, backup: Boolean = false): PendingIntent =
         PendingIntent.getBroadcast(
-            ctx, s.id.hashCode(),
-            Intent(ctx, AlarmReceiver::class.java).setAction(ACTION).putExtra("id", s.id),
+            ctx, s.id.hashCode() + if (backup) 1 else 0,
+            Intent(ctx, AlarmReceiver::class.java).setAction(ACTION).putExtra("id", s.id).putExtra("backup", backup),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
@@ -438,7 +488,9 @@ object Scheduler {
         val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         for (s in Ext.schedules) {
             val pi = pending(ctx, s)
+            val bk = pending(ctx, s, backup = true)
             am.cancel(pi)
+            am.cancel(bk)
             if (!s.enabled) continue
             val at = next(s) ?: continue
             val show = PendingIntent.getActivity(
@@ -447,7 +499,12 @@ object Scheduler {
             try {
                 am.setAlarmClock(AlarmManager.AlarmClockInfo(at, show), pi)
             } catch (e: SecurityException) {
-                // нет права на точные будильники — задача не будет запущена
+                // нет права на точные будильники — сработает запасной
+            }
+            try {
+                // Запасной будильник через 2 минуты: сработает, даже если основной потерялся.
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at + 120_000L, bk)
+            } catch (e: Exception) {
             }
         }
     }
@@ -463,8 +520,8 @@ class AlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val app = context.applicationContext
         Core.init(app)
-        val s = Ext.schedules.firstOrNull { it.id == intent.getStringExtra("id") }
-        if (s != null && s.enabled) Core.runScheduled(s)
+        Prefs(app).lastAlarm = System.currentTimeMillis()
+        Scheduler.checkMissed() // запускает то, что пора запустить, и не дублирует уже выполненное
         Scheduler.rescheduleAll(app) // следующий запуск
     }
 }
@@ -474,5 +531,6 @@ class BootReceiver : BroadcastReceiver() {
         val app = context.applicationContext
         Core.init(app)
         Scheduler.rescheduleAll(app)
+        Scheduler.checkMissed()
     }
 }

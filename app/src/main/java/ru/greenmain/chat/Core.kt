@@ -253,7 +253,6 @@ object Core {
         prefs = Prefs(app)
         ProxyCtl.init(app, prefs)
         Ext.init(app)
-        Scheduler.rescheduleAll(app)
         store = LocalStore(app)
         chats = store.load()
         providerStore = ProviderStore(app)
@@ -275,6 +274,8 @@ object Core {
             refreshModels(p.id)
         }
         checkUpdate(false)
+        Scheduler.rescheduleAll(app)
+        Scheduler.checkMissed()
     }
 
     private fun commitProviders(list: List<Provider>) {
@@ -624,6 +625,15 @@ object Core {
 
     /** Запускает задачу по расписанию: создаёт чат, отправляет промпт выбранной модели и уведомляет о результате. */
     fun runScheduled(s: Schedule) {
+        // Держим процессор бодрым, пока идёт запрос: иначе в режиме сна он остановится.
+        try {
+            if (wake?.isHeld != true) {
+                val pm = app.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+                wake = pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "greenmain:schedule").also { it.acquire(15 * 60_000L) }
+            }
+        } catch (e: Exception) {
+        }
+        ChatService.start(app)
         scope.launch {
             var waited = 0
             while (live != null && waited < 20) {
@@ -642,7 +652,14 @@ object Core {
         }
     }
 
+    private var wake: android.os.PowerManager.WakeLock? = null
+
     private fun endRun() {
+        try {
+            wake?.takeIf { it.isHeld }?.release()
+        } catch (e: Exception) {
+        }
+        wake = null
         runOverride = null
         unattended = false
         live = null

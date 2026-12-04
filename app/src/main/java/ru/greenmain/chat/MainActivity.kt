@@ -194,6 +194,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         Core.appVisible = true
+        Scheduler.checkMissed()
     }
 
     override fun onStop() {

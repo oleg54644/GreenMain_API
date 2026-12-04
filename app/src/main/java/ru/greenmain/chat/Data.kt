@@ -145,6 +145,11 @@ class Prefs(private val ctx: Context) {
         get() = sp.getString("proxyNode", "") ?: ""
         set(v) = sp.edit().putString("proxyNode", v).apply()
 
+    /** Когда в последний раз сработал будильник расписания (для диагностики). */
+    var lastAlarm: Long
+        get() = sp.getLong("lastAlarm", 0L)
+        set(v) = sp.edit().putLong("lastAlarm", v).apply()
+
     var subUrl: String
         get() = sp.getString("subUrl", "") ?: ""
         set(v) = sp.edit().putString("subUrl", v.trim()).apply()
