@@ -32,6 +32,8 @@ import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -936,16 +938,34 @@ private fun AssistantBlock(m: Message) {
             Spacer(Modifier.height(12.dp))
         }
         if (text.isNotBlank()) ReplyText(text)
-        if (m.totalMs > 0) {
-            val tok = if (m.completionTokens > 0) m.completionTokens else 0
-            val mark = if (m.approx) "≈" else ""
-            val rate = if (tok > 0 && m.totalMs > 0) tok * 1000.0 / m.totalMs else 0.0
-            val parts = buildList {
-                if (tok > 0) add("$mark$tok токенов")
-                add(fmtSec(m.totalMs))
-                if (rate > 0) add(String.format(Locale.US, "%s%.0f ток/с", mark, rate))
+        val clipboard = LocalClipboardManager.current
+        var copied by remember(m.id) { mutableStateOf(false) }
+        LaunchedEffect(copied) {
+            if (copied) {
+                kotlinx.coroutines.delay(1800)
+                copied = false
             }
-            StatsLine(parts.joinToString("  ·  "))
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) {
+                if (m.totalMs > 0) {
+                    val tok = if (m.completionTokens > 0) m.completionTokens else 0
+                    val mark = if (m.approx) "≈" else ""
+                    val rate = if (tok > 0 && m.totalMs > 0) tok * 1000.0 / m.totalMs else 0.0
+                    val parts = buildList {
+                        if (tok > 0) add("$mark$tok токенов")
+                        add(fmtSec(m.totalMs))
+                        if (rate > 0) add(String.format(Locale.US, "%s%.0f ток/с", mark, rate))
+                    }
+                    StatsLine(parts.joinToString("  ·  "))
+                }
+            }
+            if (text.isNotBlank()) {
+                TextButton(onClick = {
+                    clipboard.setText(AnnotatedString(text))
+                    copied = true
+                }) { Text(if (copied) "Скопировано" else "Копировать") }
+            }
         }
     }
 }
