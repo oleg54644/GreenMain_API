@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Меняется только здесь, в файле. В приложении эти значения лишь показываются. -->
+    <string name="github_repo" translatable="false">oleg54644/GreenMain_API</string>
+    <string name="config_path" translatable="false">greenmain-config.json</string>
+</resources>

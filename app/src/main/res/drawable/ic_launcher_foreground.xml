@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Пузырь чата -->
+    <path
+        android:fillColor="#E4ECDA"
+        android:pathData="M34,36h40a6,6 0 0,1 6,6v22a6,6 0 0,1 -6,6H52l-12,10v-10h-6a6,6 0 0,1 -6,-6V42a6,6 0 0,1 6,-6z" />
+    <!-- Стебель -->
+    <path
+        android:fillColor="#123524"
+        android:pathData="M53,52h2v14h-2z" />
+    <!-- Левый лист -->
+    <path
+        android:fillColor="#2F6B45"
+        android:pathData="M54,57C47,57 43,53 42,47C49,47 54,50 54,57Z" />
+    <!-- Правый лист -->
+    <path
+        android:fillColor="#8CC63F"
+        android:pathData="M54,53C54,46 58,42 66,41C66,48 61,53 54,53Z" />
+</vector>
